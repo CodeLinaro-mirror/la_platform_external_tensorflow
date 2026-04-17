@@ -262,7 +262,8 @@ TfLiteStatus SingleOpModel::ApplyDelegate() {
   if (delegate_) {
     TFLITE_LOG(WARN) << "Having a manually-set TfLite delegate, and bypassing "
                         "KernelTestDelegateProviders";
-    TF_LITE_ENSURE_STATUS(interpreter_->ModifyGraphWithDelegate(delegate_));
+    TF_LITE_ENSURE_STATUS(interpreter_->ModifyGraphWithDelegate(delegate_.get()));
+    last_applied_delegate_ = delegate_.get();
     ++num_applied_delegates_;
   } else {
     auto* delegate_providers = tflite::KernelTestDelegateProviders::Get();
@@ -278,8 +279,8 @@ TfLiteStatus SingleOpModel::ApplyDelegate() {
       auto* delegate_raw_ptr = one.delegate.get();
       TF_LITE_ENSURE_STATUS(
           interpreter_->ModifyGraphWithDelegate(std::move(one.delegate)));
-      // Note: 'delegate_' is always set to the last successfully applied one.
-      delegate_ = delegate_raw_ptr;
+      // Note: 'last_applied_delegate_' is always set to the last successfully applied one.
+      last_applied_delegate_ = delegate_raw_ptr;
       ++num_applied_delegates_;
     }
   }
@@ -396,7 +397,9 @@ void SingleOpModel::ExpectOpAcceleratedWithNnapi(const std::string& test_id) {
   if (nnapi && nnapi->nnapi_exists &&
       nnapi->android_sdk_version >=
           validation_params.value().MinAndroidSdkVersion()) {
-    EXPECT_EQ(CountPartitionsDelegatedTo(interpreter_.get(), delegate_), 1)
+    EXPECT_EQ(
+        CountPartitionsDelegatedTo(interpreter_.get(), last_applied_delegate_),
+        1)
         << "Expecting operation to be accelerated but cannot find a partition "
            "associated to the NNAPI delegate";
     EXPECT_GT(num_applied_delegates_, 0) << "No delegates were applied.";
