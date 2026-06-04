@@ -296,6 +296,7 @@ cc_library_static {
         canonical_path_from_root: false,
         type: "lite",
         include_dirs: ["external/protobuf/src"],
+        local_include_dirs: ["."],
     },
     srcs: [
         "tensorflow/core/framework/*.proto",
@@ -343,6 +344,7 @@ java_library_static {
             "external/protobuf/java",
         ],
         type: "lite",
+        local_include_dirs: ["."],
     },
     static_libs: ["libprotobuf-java-lite"],
     sdk_version: "current",
