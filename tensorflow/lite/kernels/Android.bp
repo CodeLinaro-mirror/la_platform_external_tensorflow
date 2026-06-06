@@ -31,6 +31,7 @@ cc_library_static {
         "com.android.neuralnetworks",
     ],
     srcs: [
+        "internal/optimized/cpu_check.cc",
         "internal/optimized/neon_tensor_utils.cc",
         "internal/optimized/sse_tensor_utils.cc",
         "internal/quantization_util.cc",
