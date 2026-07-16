@@ -214,7 +214,10 @@ cc_library_static {
         "jni_headers",
         "liblog_headers",
     ],
-    generated_headers: ["libtflite_mutable_schema"],
+    generated_headers: [
+        "libtflite_mutable_schema",
+        "tflite_internal_cc_protos",
+    ],
     include_dirs: [
         "external/FP16",
         "external/eigen",
@@ -250,9 +253,11 @@ cc_library_headers {
     name: "libtflite_schema_headers",
     generated_headers: [
         "libtflite_mutable_schema",
+        "tflite_internal_cc_protos",
     ],
     export_generated_headers: [
         "libtflite_mutable_schema",
+        "tflite_internal_cc_protos",
     ],
     sdk_version: "current",
 }

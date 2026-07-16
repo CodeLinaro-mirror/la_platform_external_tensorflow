@@ -20,6 +20,7 @@ package {
     //   SPDX-license-identifier-Apache-2.0
     //   SPDX-license-identifier-MIT
     default_applicable_licenses: ["external_tensorflow_license"],
+    default_team: "trendy_team_machine_learning",
 }
 
 cc_defaults {
@@ -28,6 +29,9 @@ cc_defaults {
     host_supported: true,
     header_libs: [
         "tensorflow_headers",
+    ],
+    generated_headers: [
+        "tflite_internal_cc_protos",
     ],
     cflags: [
         "-DTF_LITE_DISABLE_X86_NEON",
