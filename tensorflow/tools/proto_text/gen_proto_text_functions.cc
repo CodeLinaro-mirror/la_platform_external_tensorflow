@@ -30,8 +30,11 @@ class CrashOnErrorCollector
  public:
   ~CrashOnErrorCollector() override {}
 
-  void AddError(const string& filename, int line, int column,
-                const string& message) override {
+  // Modern Protobuf v26+ (Abseil integration) replaced MultiFileErrorCollector::AddError
+  // with RecordError(absl::string_view, ...). We implement RecordError to satisfy the
+  // abstract interface across both AOSP and modern upstream environments.
+  void RecordError(absl::string_view filename, int line, int column,
+                   absl::string_view message) override {
     LOG(FATAL) << "Unexpected error at " << filename << "@" << line << ":"
                << column << " - " << message;
   }

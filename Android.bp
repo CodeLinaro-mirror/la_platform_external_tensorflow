@@ -14,6 +14,7 @@
 
 package {
     default_applicable_licenses: ["external_tensorflow_license"],
+    default_team: "trendy_team_machine_learning",
 }
 
 // Added automatically by a large-scale-change that took the approach of
@@ -196,7 +197,10 @@ cc_library_static {
         "liblog_headers",
         "libtextclassifier_hash_headers",
     ],
-    generated_headers: ["libtflite_mutable_schema"],
+    generated_headers: [
+        "libtflite_mutable_schema",
+        "tflite_internal_cc_protos",
+    ],
     shared_libs: [
         "libz",
     ],
@@ -223,7 +227,7 @@ cc_library_static {
         "-Wno-ignored-qualifiers",
         "-Wno-mismatched-tags",
         "-Wno-user-defined-warnings",
-	"-Wno-range-loop-construct",
+        "-Wno-range-loop-construct",
     ],
     cpp_std: "gnu++17",
     stl: "libc++_static",
