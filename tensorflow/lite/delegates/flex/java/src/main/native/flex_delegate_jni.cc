@@ -24,8 +24,7 @@ extern "C" {
 JNIEXPORT void JNICALL
 Java_org_tensorflow_lite_flex_FlexDelegate_nativeInitTensorFlow(JNIEnv* env,
                                                                 jclass clazz) {
-  // Flex support not available in Android tree.
-  // ::tflite::InitTensorFlow();
+  ::tflite::InitTensorFlow();
 }
 
 JNIEXPORT jlong JNICALL
