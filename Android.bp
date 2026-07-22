@@ -57,6 +57,12 @@ license {
 cc_library_headers {
     name: "tensorflow_headers",
     export_include_dirs: ["."],
+    generated_headers: [
+        "tensorflow_core_framework_registration_options",
+    ],
+    export_generated_headers: [
+        "tensorflow_core_framework_registration_options",
+    ],
     vendor_available: true,
     product_available: true,
     host_supported: true,
@@ -200,6 +206,10 @@ cc_library_static {
     generated_headers: [
         "libtflite_mutable_schema",
         "tflite_internal_cc_protos",
+        "tensorflow_core_framework_registration_options",
+    ],
+    export_generated_headers: [
+        "tensorflow_core_framework_registration_options",
     ],
     shared_libs: [
         "libz",
@@ -364,4 +374,15 @@ filegroup {
     visibility: [
         "//packages/modules/OnDevicePersonalization:__subpackages__",
     ],
+}
+
+genrule {
+    name: "tensorflow_core_framework_registration_options",
+    srcs: [
+        "tensorflow/core/framework/registration/options.h.tpl",
+    ],
+    out: [
+        "tensorflow/core/framework/registration/options.h",
+    ],
+    cmd: "sed 's@#define_option REGISTRATION_V2@// From Soong module //external/tensorflow:tensorflow_core_framework_registration_options\\n#define TF_OPTION_REGISTRATION_V2() false@' $(in) > $(out)",
 }
