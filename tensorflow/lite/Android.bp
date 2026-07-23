@@ -32,6 +32,7 @@ cc_defaults {
     ],
     generated_headers: [
         "tflite_internal_cc_protos",
+        "tensorflow_core_framework_registration_options",
     ],
     cflags: [
         "-DTF_LITE_DISABLE_X86_NEON",

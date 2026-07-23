@@ -217,6 +217,10 @@ cc_library_static {
     generated_headers: [
         "libtflite_mutable_schema",
         "tflite_internal_cc_protos",
+        "tensorflow_core_framework_registration_options",
+    ],
+    export_generated_headers: [
+        "tensorflow_core_framework_registration_options",
     ],
     include_dirs: [
         "external/FP16",
@@ -254,10 +258,12 @@ cc_library_headers {
     generated_headers: [
         "libtflite_mutable_schema",
         "tflite_internal_cc_protos",
+        "tensorflow_core_framework_registration_options",
     ],
     export_generated_headers: [
         "libtflite_mutable_schema",
         "tflite_internal_cc_protos",
+        "tensorflow_core_framework_registration_options",
     ],
     sdk_version: "current",
 }
