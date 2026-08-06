@@ -35,6 +35,8 @@ cc_defaults {
         "tensorflow_core_framework_registration_options",
     ],
     cflags: [
+        // Enable Ruy matrix multiplication backend (matches upstream TFLite Android defaults). Safe because libruy_static is already linked and avoids compiling duplicate Eigen float GEMM code.
+        "-DTFLITE_WITH_RUY",
         "-DTF_LITE_DISABLE_X86_NEON",
         "-Werror",
         "-Wno-unused-parameter",
