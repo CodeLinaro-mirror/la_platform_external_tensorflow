@@ -33,13 +33,13 @@ limitations under the License.
 namespace mlir {
 namespace TFL {
 namespace {
-#define GEN_PASS_CLASSES
+#define GEN_PASS_DEF_PINOPSWITHSIDEEFFECTSPASS
 #include "tensorflow/compiler/mlir/lite/transforms/passes.h.inc"
 
 bool IsResourceTensor(Value value) {
-  const auto tensor_type = value.getType().dyn_cast<TensorType>();
+  const auto tensor_type = mlir::dyn_cast<TensorType>(value.getType());
   return tensor_type &&
-         tensor_type.getElementType().isa<mlir::TF::ResourceType>();
+         mlir::isa<mlir::TF::ResourceType>(tensor_type.getElementType());
 }
 
 // The default criterion for operations being considered as causing or being
@@ -85,7 +85,7 @@ bool OpHasSideEffects(Operation *op) {
 //     be assumed to be read and modified within control operations)
 // (2) Extend the variable dependency analysis across function boundaries.
 class PinOpsWithSideEffectsPass
-    : public PinOpsWithSideEffectsPassBase<PinOpsWithSideEffectsPass> {
+    : public impl::PinOpsWithSideEffectsPassBase<PinOpsWithSideEffectsPass> {
  public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PinOpsWithSideEffectsPass)
 
@@ -140,19 +140,19 @@ void PinOpsWithSideEffectsPass::runOnOperation() {
     // Wrap all side-effect producing/dependent operations in a ControlNodeOp.
     builder.setInsertionPoint(op);
     Location loc = op->getLoc();
-    auto outer_op = builder.create<ControlNodeOp>(
-        loc, op->getResultTypes(), ControlType::get(op->getContext()),
-        control_tokens);
+    auto outer_op = ControlNodeOp::create(builder, loc, op->getResultTypes(),
+                                          ControlType::get(op->getContext()),
+                                          control_tokens);
     Region region;
     Block *new_block = new Block;
     region.push_back(new_block);
     builder.setInsertionPointToEnd(&region.front());
     Operation *inner_op = builder.clone(*op);
-    builder.create<YieldOp>(loc, inner_op->getResults());
-    outer_op.body().takeBody(region);
+    YieldOp::create(builder, loc, inner_op->getResults());
+    outer_op.getBody().takeBody(region);
     // Careful: We can't use outer_op.getResults(), because that also includes
     // the control token.
-    op->replaceAllUsesWith(outer_op.outputs());
+    op->replaceAllUsesWith(outer_op.getOutputs());
     op->erase();
     // Control token is last result of outer_op.
     control_tokens.assign(1, outer_op.getResults().back());

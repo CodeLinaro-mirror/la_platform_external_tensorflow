@@ -15,8 +15,10 @@ limitations under the License.
 
 #include <string>
 
-#include "absl/strings/string_view.h"
-#include "tensorflow/core/distributed_runtime/coordination/coordination_service_agent.h"
+#include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
+#include "xla/tsl/distributed_runtime/coordination/coordination_service_agent.h"
 #include "tensorflow/core/distributed_runtime/error_payloads.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/op_requires.h"
@@ -33,11 +35,18 @@ class CheckPreemptionOp : public OpKernel {
   }
 
   void Compute(OpKernelContext* ctx) override {
-    auto status_or_task =
-        ctx->coordination_service_agent()->TryGetKeyValue(preemption_key_);
+    tsl::CoordinationServiceAgent* agent = ctx->coordination_service_agent();
+    // TODO(b/266752863): Remove this workaround once coordination service is
+    // always enabled (even for single-host deployment).
+    if (agent == nullptr) {
+      LOG_EVERY_N_SEC(WARNING, 30) << "CheckPreemption is no-op because "
+                                      "coordination service is not enabled.";
+      return;
+    }
+    auto status_or_task = agent->TryGetKeyValue(preemption_key_);
 
     // No-op if preemption key is not found.
-    if (errors::IsNotFound(status_or_task.status())) {
+    if (absl::IsNotFound(status_or_task.status())) {
       return;
     }
 
@@ -45,7 +54,7 @@ class CheckPreemptionOp : public OpKernel {
     OP_REQUIRES_OK(ctx, status_or_task.status());
 
     // Preemption key is set, meaning a task has been preempted.
-    const std::string& preempted_task = status_or_task.ValueOrDie();
+    const std::string& preempted_task = status_or_task.value();
     LOG(INFO) << "Preemption reported by task: " << preempted_task;
     OP_REQUIRES_OK(ctx,
                    errors::AbortedWithPayloads(

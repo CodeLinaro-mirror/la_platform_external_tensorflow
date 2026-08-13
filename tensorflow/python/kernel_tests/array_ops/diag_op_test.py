@@ -17,8 +17,10 @@ import itertools
 
 import numpy as np
 
+from tensorflow.core.protobuf import config_pb2
 from tensorflow.python.framework import constant_op
 from tensorflow.python.framework import dtypes as dtypes_lib
+from tensorflow.python.framework import errors
 from tensorflow.python.framework import ops
 from tensorflow.python.framework import test_util
 from tensorflow.python.ops import array_ops
@@ -429,6 +431,7 @@ class MatrixDiagTest(test.TestCase):
 
   @test_util.run_deprecated_v1
   def testVectorBatch(self):
+    self._testVectorBatch(dtypes_lib.bfloat16.as_numpy_dtype)
     self._testVectorBatch(np.float32)
     self._testVectorBatch(np.float64)
     self._testVectorBatch(np.int32)
@@ -656,6 +659,7 @@ class MatrixSetDiagTest(test.TestCase):
 
   @test_util.run_deprecated_v1
   def testSquareBatch(self):
+    self._testSquareBatch(dtypes_lib.bfloat16.as_numpy_dtype)
     self._testSquareBatch(np.float32)
     self._testSquareBatch(np.float64)
     self._testSquareBatch(np.int32)
@@ -765,6 +769,30 @@ class MatrixSetDiagTest(test.TestCase):
       self.assertAllEqual(grad_input_val - np.diag(np.diag(grad_input_val)),
                           grad_vals[0])
 
+  @test_util.run_deprecated_v1
+  def testInvalidDiagRankAtEval(self):
+    config = config_pb2.ConfigProto()
+    config.graph_options.optimizer_options.global_jit_level = (
+        config_pb2.OptimizerOptions.OFF
+    )
+    with self.session(config=config, use_gpu=False):
+      with ops.device("/cpu:0"):
+        v = array_ops.placeholder(dtype=dtypes_lib.float32)
+        d = array_ops.placeholder(dtype=dtypes_lib.float32)
+        # Input rank 3
+        input_shape = (2, 3, 4)
+        # Diag rank 1. Triggers check because rank <= 3-2=1.
+        diag_shape = (10,)
+        k = (-1, 1)
+
+        with self.assertRaisesOpError(
+            "Diagonal tensor rank must be large enough to contain a "
+            "diagonal-count dimension"
+        ):
+          array_ops.matrix_set_diag(v, d, k=k).eval(
+              feed_dict={v: np.zeros(input_shape), d: np.zeros(diag_shape)}
+          )
+
 
 class MatrixDiagPartTest(test.TestCase):
 
@@ -841,6 +869,7 @@ class MatrixDiagPartTest(test.TestCase):
 
   @test_util.run_deprecated_v1
   def testSquareBatch(self):
+    self._testSquareBatch(dtypes_lib.bfloat16.as_numpy_dtype)
     self._testSquareBatch(np.float32)
     self._testSquareBatch(np.float64)
     self._testSquareBatch(np.int32)
@@ -1064,6 +1093,13 @@ class DiagTest(test.TestCase):
   def testInvalidRank(self):
     with self.assertRaisesRegex(ValueError, "must be at least rank 1"):
       array_ops.diag(0.0)
+
+  def testInvalidInput(self):
+    with self.session():
+      with self.assertRaises((errors.InvalidArgumentError, ValueError)):
+        op = array_ops.matrix_diag(
+            k=1070828000000, diagonal=np.ones((2, 2, 2, 2)))
+        self.evaluate(op)
 
 
 class DiagPartOpTest(test.TestCase):

@@ -23,9 +23,40 @@ limitations under the License.
 #define QUANT_FORK_OPS
 
 include "tensorflow/compiler/mlir/lite/quantization/ir/QuantOpsBase.td"
-include "mlir/Dialect/Quant/QuantOpsBase.td"
+include "mlir/Dialect/Quant/IR/QuantBase.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
+
+class quant_TypedPrimitiveOrContainer<Type etype> :
+    Type<Or<[etype.predicate,
+                TensorOf<[etype]>.predicate,
+                VectorOfNonZeroRankOf<[etype]>.predicate]>,
+         "primitive/tensor/vector of " # etype.summary>;
+
+// A primitive type that can represent a real value. This is either a
+// floating point value or a quantized type.
+def quant_RealPrimitiveType :
+    Type<Or<[AnyFloat.predicate, quant_QuantizedType.predicate]>,
+    "real valued primitive (float or quantized type)">;
+
+// A primitive type that can represent a storage value. This is either an
+// integer or quantized type.
+def quant_StoragePrimitiveType :
+    Type<Or<[AnySignlessInteger.predicate, quant_QuantizedType.predicate]>,
+    "quantized storage primitive (integer or quantized type)">;
+
+// A primitive or container of RealPrimitiveType.
+def quant_RealValueType :
+    quant_TypedPrimitiveOrContainer<quant_RealPrimitiveType>;
+
+// A primitive or container of StoragePrimitiveType.
+def quant_StorageValueType :
+    quant_TypedPrimitiveOrContainer<quant_StoragePrimitiveType>;
+
+// Either a real valued or storage primitive or container type.
+def quant_RealOrStorageValueType :
+    Type<Or<[quant_RealValueType.predicate, quant_StorageValueType.predicate]>,
+    "real valued or storage primitive or container type">;
 
 //===----------------------------------------------------------------------===//
 // Base classes
@@ -57,7 +88,7 @@ class quantfork_Op<string mnemonic, list<Trait> traits> :
 // (where the operand and result type are not quantized) at all points where
 // it is legal to use a quantized representation (but is not known to be
 // acceptable).
-def quantfork_QuantizeCastOp : quantfork_Op<"qcast", [NoSideEffect]> {
+def quantfork_QuantizeCastOp : quantfork_Op<"qcast", [Pure]> {
   let arguments = (ins quant_RealValueType:$arg);
   let results = (outs quant_RealValueType);
 }
@@ -72,7 +103,7 @@ def quantfork_QuantizeCastOp : quantfork_Op<"qcast", [NoSideEffect]> {
 // Especially early in transformation, it is common to have dcasts on
 // all operands to ops that must operate with the expressed type (typically
 // math ops prior to lowering to target-specific, quantized kernels).
-def quantfork_DequantizeCastOp : quantfork_Op<"dcast", [NoSideEffect]> {
+def quantfork_DequantizeCastOp : quantfork_Op<"dcast", [Pure]> {
   let arguments = (ins quant_RealValueType:$arg);
   let results = (outs quant_RealValueType);
 }
@@ -88,7 +119,7 @@ def quantfork_DequantizeCastOp : quantfork_Op<"dcast", [NoSideEffect]> {
 //   i8 -> !quant<"uniform[i8:f32]{1.0}">
 //   tensor<4xi8> -> tensor<4x!quant<"uniform[i8:f32]{1.0}">>
 //   vector<4xi8> -> vector<4x!quant<"uniform[i8:f32]{1.0}">>
-def quantfork_StorageCastOp : quantfork_Op<"scast", [NoSideEffect]> {
+def quantfork_StorageCastOp : quantfork_Op<"scast", [Pure]> {
   let arguments = (ins quant_RealOrStorageValueType:$arg);
   let results = (outs quant_RealOrStorageValueType);
   let hasFolder = 1;
@@ -99,7 +130,7 @@ def quantfork_StorageCastOp : quantfork_Op<"scast", [NoSideEffect]> {
 // and outputs. Some quantization specifications can be undetermined and
 // derived from other ports by the target specification of the kernel.
 def quantfork_QuantizeRegionOp : quantfork_Op<"region", [
-    NoSideEffect,
+    Pure,
     IsolatedFromAbove,
     SingleBlockImplicitTerminator<"ReturnOp">]> {
   let summary = [{
@@ -129,7 +160,7 @@ def quantfork_ReturnOp : quantfork_Op<"return", [Terminator]> {
 //===----------------------------------------------------------------------===//
 
 def quantfork_ConstFakeQuant : quantfork_Op<"const_fake_quant",
-                                    [SameOperandsAndResultType, NoSideEffect]> {
+                                    [SameOperandsAndResultType, Pure]> {
   let summary = [{
     Simulates the effect of uniform quantization with const range.
   }];
@@ -148,9 +179,9 @@ def quantfork_ConstFakeQuant : quantfork_Op<"const_fake_quant",
     // The bitwidth of the quantization; between 2 and 16, inclusive.
     I64Attr:$num_bits,
     // Quantization range starts from 0 or 1; starts from 1 if true.
-    DefaultValuedAttr<BoolAttr, "false">:$narrow_range,
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$narrow_range,
     // The sign of the quantization.
-    DefaultValuedAttr<BoolAttr, "false">:$is_signed
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$is_signed
   );
 
   let results = (outs
@@ -159,7 +190,7 @@ def quantfork_ConstFakeQuant : quantfork_Op<"const_fake_quant",
 }
 
 def quantfork_ConstFakeQuantPerAxis : quantfork_Op<"const_fake_quant_per_axis",
-                                    [SameOperandsAndResultType, NoSideEffect]> {
+                                    [SameOperandsAndResultType, Pure]> {
   let summary = [{
     Simulates the effect of per axis uniform quantization with const range.
   }];
@@ -181,9 +212,9 @@ def quantfork_ConstFakeQuantPerAxis : quantfork_Op<"const_fake_quant_per_axis",
     // The bitwidth of the quantization; between 2 and 16, inclusive.
     I64Attr:$num_bits,
     // Quantization range starts from 0 or 1; starts from 1 if true.
-    DefaultValuedAttr<BoolAttr, "false">:$narrow_range,
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$narrow_range,
     // The sign of the quantization.
-    DefaultValuedAttr<BoolAttr, "false">:$is_signed
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$is_signed
   );
 
   let results = (outs

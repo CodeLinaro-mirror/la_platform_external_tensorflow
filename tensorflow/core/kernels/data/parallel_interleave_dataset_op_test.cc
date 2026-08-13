@@ -73,7 +73,8 @@ class ParallelInterleaveDatasetParams : public DatasetParams {
     return input_tensors;
   }
 
-  Status GetInputNames(std::vector<string>* input_names) const override {
+  absl::Status GetInputNames(
+      std::vector<std::string>* input_names) const override {
     input_names->emplace_back(ParallelInterleaveDatasetOp::kInputDataset);
     for (int i = 0; i < other_arguments_.size(); ++i) {
       input_names->emplace_back(
@@ -86,20 +87,20 @@ class ParallelInterleaveDatasetParams : public DatasetParams {
     input_names->emplace_back(
         ParallelInterleaveDatasetOp::kPrefetchInputElements);
     input_names->emplace_back(ParallelInterleaveDatasetOp::kNumParallelCalls);
-    return OkStatus();
+    return absl::OkStatus();
   }
 
-  Status GetAttributes(AttributeVector* attr_vector) const override {
+  absl::Status GetAttributes(AttributeVector* attr_vector) const override {
     *attr_vector = {{"f", func_},
                     {"deterministic", deterministic_},
                     {"Targuments", type_arguments_},
                     {"output_shapes", output_shapes_},
                     {"output_types", output_dtypes_},
                     {"metadata", ""}};
-    return OkStatus();
+    return absl::OkStatus();
   }
 
-  string dataset_type() const override {
+  std::string dataset_type() const override {
     return ParallelInterleaveDatasetOp::kDatasetType;
   }
 
@@ -683,6 +684,7 @@ TEST_F(ParallelInterleaveDatasetOpTest,
 // length when the experiment is on.
 TEST_F(ParallelInterleaveDatasetOpTest, InputCycleLengthPreservedInGraphDef) {
   setenv("TF_JOB_NAME", "test_job", /*overwrite=*/1);
+  setenv("TF_TASK_ID", "0", /*overwrite=*/1);
   setenv("TF_DATA_EXPERIMENT_OPT_IN", "serialize_input_cycle_length",
          /*overwrite=*/1);
   auto dataset_params = DatasetGraphDefParams();
@@ -716,8 +718,16 @@ TEST_F(ParallelInterleaveDatasetOpTest, InputCycleLengthPreservedInGraphDef) {
                parallel_interleave_node_def->input(kCycleLengthInput);
       });
   ASSERT_NE(node_iter, graph_def.node().end());
-  EXPECT_EQ(model::kAutotune,
-            node_iter->attr().at("value").tensor().int64_val(0));
+  if (GetExperiments().contains("serialize_input_cycle_length")) {
+    EXPECT_EQ(model::kAutotune,
+              node_iter->attr().at("value").tensor().int64_val(0));
+  } else {
+    EXPECT_NE(model::kAutotune,
+              node_iter->attr().at("value").tensor().int64_val(0));
+  }
+  unsetenv("TF_JOB_NAME");
+  unsetenv("TF_TASK_ID");
+  unsetenv("TF_DATA_EXPERIMENT_OPT_IN");
 }
 
 TEST_F(ParallelInterleaveDatasetOpTest, DatasetNodeName) {
@@ -886,7 +896,7 @@ TEST_F(ParallelInterleaveDatasetOpTest, InvalidArguments) {
   };
   for (auto& dataset_params : invalid_params) {
     EXPECT_EQ(Initialize(dataset_params).code(),
-              tensorflow::error::INVALID_ARGUMENT);
+              absl::StatusCode::kInvalidArgument);
   }
 }
 

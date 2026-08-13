@@ -15,21 +15,14 @@ limitations under the License.
 
 #include "tensorflow/compiler/mlir/tensorflow/ir/tf_ops.h"
 
-#include <algorithm>
-#include <cstdint>
 #include <functional>
-#include <limits>
-#include <numeric>
-#include <string>
-#include <tuple>
-#include <type_traits>
 #include <utility>
 
+#include "absl/status/status.h"
 #include "absl/strings/str_cat.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
-#include "llvm/ADT/Optional.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
@@ -145,8 +138,9 @@ struct TFInlinerInterface : public DialectInlinerInterface {
   // a TF operation.
   bool isLegalToInline(Operation *call, Operation *callable,
                        bool wouldBeCloned) const final {
-    // Skip inlining for TPUPartitionedCalls.
+    // Skip inlining for TPUPartitionedCalls and RemoteCalls.
     if (isa<TPUPartitionedCallOp>(call)) return false;
+    if (isa<RemoteCallOp>(call)) return false;
     // Maintain inlining for  `tf.function`s with jit_compile option.
     if (callable->hasAttr("tf._XlaMustCompile")) return true;
     auto noinline_attr_name = absl::StrCat("tf.", tensorflow::kNoInlineAttr);
@@ -159,17 +153,17 @@ struct TFInlinerInterface : public DialectInlinerInterface {
   // Returns if its legal to inline 'src' region into the 'dest' region
   // attached to a TF operation.
   bool isLegalToInline(Region *dest, Region *src, bool wouldBeCloned,
-                       BlockAndValueMapping &valueMapping) const final {
+                       IRMapping &valueMapping) const final {
     // Allow inlining in regions attached to region based control flow
     // operations only if the src region is a single block region
-    return isa<IfRegionOp, WhileRegionOp>(dest->getParentOp()) &&
+    return isa<IfRegionOp, CaseRegionOp, WhileRegionOp>(dest->getParentOp()) &&
            llvm::hasSingleElement(*src);
   }
 
   // Returns true if its legal to inline a TF operation `op` into the `dest`
   // region.
   bool isLegalToInline(Operation *op, Region *dest, bool wouldBeCloned,
-                       BlockAndValueMapping &) const final {
+                       IRMapping &) const final {
     // An op is legal to inline if either of the following conditions is true:
     // (a) Its legal to duplicate the Op.
     // (b) The Op is inside a single use function. If that function is inlined,
@@ -191,10 +185,11 @@ struct TFInlinerInterface : public DialectInlinerInterface {
   Operation *materializeCallConversion(OpBuilder &builder, Value input,
                                        Type result_type,
                                        Location conversion_loc) const final {
-    if (!result_type.isa<TensorType>() || !input.getType().isa<TensorType>())
+    if (!mlir::isa<TensorType>(result_type) ||
+        !mlir::isa<TensorType>(input.getType()))
       return nullptr;
-    return builder.create<TF::CastOp>(conversion_loc, result_type, input,
-                                      /*truncate=*/builder.getBoolAttr(false));
+    return TF::CastOp::create(builder, conversion_loc, result_type, input,
+                              /*truncate=*/builder.getBoolAttr(false));
   }
 
   void processInlinedCallBlocks(
@@ -220,6 +215,22 @@ struct TFInlinerInterface : public DialectInlinerInterface {
 // TF Dialect
 //===----------------------------------------------------------------------===//
 
+//===----------------------------------------------------------------------===//
+// RecordEventMetricForTensor
+//===----------------------------------------------------------------------===//
+
+void RecordEventMetricForTensorOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>&
+        effects) {
+  // Modeling as a Read rather than a Write prevents XLA from
+  // forcefully serializing every streamz op against one another (which hangs
+  // the TPU execution due to synchronous host callbacks), while still modeling
+  // a side-effect footprint to avoid aggressive compilation errors.
+  effects.reserve(1);
+  effects.emplace_back(MemoryEffects::Read::get(),
+                       ResourceEffects::RecordEventMetricForTensor::get());
+}
+
 // Returns true if the op can be duplicated.
 bool TensorFlowDialect::CanDuplicate(Operation *op) {
   // If the op is marked with the cannot duplicate trait, it cannot be
@@ -227,7 +238,7 @@ bool TensorFlowDialect::CanDuplicate(Operation *op) {
   if (op->hasTrait<OpTrait::TF::CannotDuplicate>()) return false;
 
   // If the op has no memory side effects, it can be duplicated.
-  if (MemoryEffectOpInterface::hasNoEffect(op)) return true;
+  if (isMemoryEffectFree(op)) return true;
 
   // If the op is marked stateless using the `is_stateless` attribute, that
   // attribute determines if the op can be duplicated.
@@ -259,7 +270,7 @@ void *TensorFlowDialect::getRegisteredInterfaceForOp(
 
     // Only use fallback interface for known not-stateful ops.
     const tensorflow::OpRegistrationData *op_reg_data = nullptr;
-    tensorflow::Status s = tensorflow::OpRegistry::Global()->LookUp(
+    absl::Status s = tensorflow::OpRegistry::Global()->LookUp(
         opName.stripDialect().str(), &op_reg_data);
     return (s.ok() && !op_reg_data->op_def.is_stateful())
                ? fallback_effect_op_interface_
@@ -272,7 +283,7 @@ void *TensorFlowDialect::getRegisteredInterfaceForOp(
 // Returns true if the op can have side effects.
 bool TensorFlowDialect::CanHaveSideEffects(Operation *op) {
   // If the op has no memory side effects, it has no side effects
-  if (MemoryEffectOpInterface::hasNoEffect(op)) return false;
+  if (isMemoryEffectFree(op)) return false;
 
   // If the op is marked stateless using the `is_stateless` attribute, then
   // it has no side effects.
@@ -311,7 +322,7 @@ TensorFlowDialect::TensorFlowDialect(MLIRContext *context)
       >();
   addOperations<
 #define GET_OP_LIST
-#include "tensorflow/compiler/mlir/tensorflow/ir/tfrt_ops.cc.inc"
+#include "tensorflow/compiler/mlir/tensorflow/ir/host_runtime/tfrt_ops.cc.inc"
       >();
   addInterfaces<TFInlinerInterface, TFConstantFoldInterface>();
   fallback_effect_op_interface_ =
@@ -350,7 +361,7 @@ Attribute TensorFlowDialect::parseAttribute(DialectAsmParser &parser,
 Operation *TensorFlowDialect::materializeConstant(OpBuilder &builder,
                                                   Attribute value, Type type,
                                                   Location loc) {
-  return builder.create<ConstOp>(loc, type, value);
+  return ConstOp::create(builder, loc, type, value);
 }
 
 }  // namespace TF

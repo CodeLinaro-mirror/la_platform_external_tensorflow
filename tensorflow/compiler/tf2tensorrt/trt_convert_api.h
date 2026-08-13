@@ -13,8 +13,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#ifndef TENSORFLOW_COMPILER_TF2TENSORRT_TRT_CONVERT_H_
-#define TENSORFLOW_COMPILER_TF2TENSORRT_TRT_CONVERT_H_
+#ifndef TENSORFLOW_COMPILER_TF2TENSORRT_TRT_CONVERT_API_H_
+#define TENSORFLOW_COMPILER_TF2TENSORRT_TRT_CONVERT_API_H_
 
 #include <climits>
 #include <string>
@@ -78,7 +78,7 @@ struct TfTrtConversionParams {
   // in the graph based on user provided input data and profile_strategy.
   ProfileStrategy profile_strategy = ProfileStrategy::kRange;
 
-  // Whether to allow bulding TRT engines at runtime. If no TensorRT engine can
+  // Whether to allow building TRT engines at runtime. If no TensorRT engine can
   // be found in cache that can handle the given inputs during runtime, then a
   // new TensorRT engine is built at runtime if allow_build_at_runtime=True,
   // otherwise native TF is used. We recommend to set this value false and build
@@ -126,4 +126,4 @@ StatusOr<GraphDef> ConvertAndBuild(
 
 #endif  // GOOGLE_CUDA && GOOGLE_TENSORRT
 
-#endif  // TENSORFLOW_COMPILER_TF2TENSORRT_TRT_CONVERT_H_
+#endif  // TENSORFLOW_COMPILER_TF2TENSORRT_TRT_CONVERT_API_H_

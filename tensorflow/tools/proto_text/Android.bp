@@ -31,6 +31,7 @@ cc_binary_host {
         ":tensorflow_tsl_logging_srcs",
     ],
     header_libs: [
+        "libeigen",
         "tensorflow_headers",
     ],
     static_libs: [
@@ -40,6 +41,11 @@ cc_binary_host {
         "absl_container_flat_hash_map",
         "absl_container_flat_hash_set",
         "absl_container_node_hash_map",
+        "absl_log",
+        "absl_log_absl_check",
+        "absl_log_absl_log",
+        "absl_log_check",
+        "absl_log_globals",
         "absl_status",
         "absl_status_statusor",
         "absl_strings",

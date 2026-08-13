@@ -1,37 +1,37 @@
 # Description:
 # TensorFlow SavedModel Registration.
 
-load("//tensorflow:tensorflow.bzl", "py_strict_library")
-
-# buildifier: disable=same-origin-load
-load("//tensorflow:tensorflow.bzl", "tf_py_test")
+load("@xla//third_party/rules_python/python:py_library.bzl", "py_library")
+load("//tensorflow:tensorflow.default.bzl", "tf_py_strict_test")
 
 package(
+    # copybara:uncomment default_applicable_licenses = ["//tensorflow:license"],
     default_visibility = ["//tensorflow:internal"],
     licenses = ["notice"],
 )
 
-py_strict_library(
+py_library(
     name = "registration",
     srcs = ["__init__.py"],
-    srcs_version = "PY3",
+    strict_deps = True,
     deps = [
         ":registration_lib",
     ],
 )
 
-py_strict_library(
+py_library(
     name = "registration_lib",
     srcs = [
         "registration.py",
     ],
-    srcs_version = "PY3",
+    strict_deps = True,
     deps = [
-        "//tensorflow/python/util",
+        "//tensorflow/python/util:tf_inspect",
+        "@absl_py//absl/logging",
     ],
 )
 
-tf_py_test(
+tf_py_strict_test(
     name = "registration_test",
     srcs = ["registration_test.py"],
     deps = [
@@ -42,35 +42,46 @@ tf_py_test(
     ],
 )
 
-tf_py_test(
+tf_py_strict_test(
     name = "registration_saving_test",
     srcs = ["registration_saving_test.py"],
     deps = [
         ":registration",
-        "//tensorflow/python:array_ops",
-        "//tensorflow/python:client_testlib",
-        "//tensorflow/python:framework_ops",
-        "//tensorflow/python:io_ops",
-        "//tensorflow/python:resource_variable_ops",
+        "//tensorflow/python/checkpoint",
+        "//tensorflow/python/client:session",
+        "//tensorflow/python/eager:context",
         "//tensorflow/python/eager:def_function",
         "//tensorflow/python/eager:test",
+        "//tensorflow/python/framework:constant_op",
+        "//tensorflow/python/framework:errors",
+        "//tensorflow/python/framework:ops",
+        "//tensorflow/python/framework:test_lib",
+        "//tensorflow/python/ops:array_ops",
+        "//tensorflow/python/ops:array_ops_stack",
+        "//tensorflow/python/ops:io_ops",
+        "//tensorflow/python/ops:resource_variable_ops",
+        "//tensorflow/python/ops:variables",
+        "//tensorflow/python/platform:gfile",
+        "//tensorflow/python/saved_model:load",
+        "//tensorflow/python/saved_model:loader",
+        "//tensorflow/python/saved_model:save",
         "//tensorflow/python/trackable:autotrackable",
         "@absl_py//absl/testing:parameterized",
     ],
 )
 
-py_strict_library(
+py_library(
     name = "test_util",
     srcs = [
         "test_util.py",
     ],
-    srcs_version = "PY3",
+    strict_deps = True,
     deps = [
         ":registration_lib",
     ],
 )
 
-tf_py_test(
+tf_py_strict_test(
     name = "tf_registration_test",
     srcs = ["tf_registration_test.py"],
     data = [
@@ -82,7 +93,8 @@ tf_py_test(
         ":registration",
         ":test_util",
         "//tensorflow:tensorflow_py",
-        "//tensorflow/python:lib",
-        "//tensorflow/python:platform",
+        "//tensorflow/python/lib/io:file_io",
+        "//tensorflow/python/platform:client_testlib",
+        "//tensorflow/python/platform:resource_loader",
     ],
 )

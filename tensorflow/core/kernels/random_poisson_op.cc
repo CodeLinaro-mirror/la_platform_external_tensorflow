@@ -71,7 +71,7 @@ namespace functor {
 template <typename T, typename U>
 struct PoissonFunctor<CPUDevice, T, U> {
   void operator()(OpKernelContext* ctx, const CPUDevice& d, const T* rate_flat,
-                  int num_rate, int num_samples,
+                  int64_t num_rate, int64_t num_samples,
                   const random::PhiloxRandom& rng, U* samples_flat) {
     // Two different algorithms are employed, depending on the size of
     // rate.
@@ -317,7 +317,8 @@ class RandomPoissonOp : public OpKernel {
  private:
   GuardedPhiloxRandom generator_;
 
-  TF_DISALLOW_COPY_AND_ASSIGN(RandomPoissonOp);
+  RandomPoissonOp(const RandomPoissonOp&) = delete;
+  void operator=(const RandomPoissonOp&) = delete;
 };
 }  // namespace
 
@@ -350,7 +351,7 @@ TF_CALL_double(REGISTER);
 REGISTER_ALL(Eigen::half);
 REGISTER_ALL(float);
 REGISTER_ALL(double);
-REGISTER_ALL(int32);
+REGISTER_ALL(int32_t);
 REGISTER_ALL(int64_t);
 
 #undef REGISTER_ALL

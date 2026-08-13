@@ -12,8 +12,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
-#ifndef TENSORFLOW_COMPILER_TF2TENSORRT_CONVERT_TRT_WEIGHTS_H_
-#define TENSORFLOW_COMPILER_TF2TENSORRT_CONVERT_TRT_WEIGHTS_H_
+#ifndef TENSORFLOW_COMPILER_TF2TENSORRT_CONVERT_WEIGHTS_H_
+#define TENSORFLOW_COMPILER_TF2TENSORRT_CONVERT_WEIGHTS_H_
 
 #if GOOGLE_CUDA && GOOGLE_TENSORRT
 
@@ -85,7 +85,7 @@ class TRT_ShapedWeights {
         return errors::InvalidArgument(
             "Unsupported data type ", tensorflow::tensorrt::DebugString(type_));
     }
-    return Status::OK();
+    return OkStatus();
   }
 
   Status SetShape(DimsAdapter dims);
@@ -172,6 +172,8 @@ enum class TRT_ArgumentType {
   RESOURCE = 2,
 };
 
+struct OpConverterParams;
+
 // Represents a TRT-style input to a TF node, it can be either a
 // ITensorProxyPtr (representing nvinfer1::ITensor* or SimpleITensor),
 // or TRT_ShapedWeights which is compile-time constant.
@@ -221,6 +223,8 @@ class TRT_TensorOrWeights {
   ITensorProxyPtr tensor() const;
 
   ResourceHandle resource() const;
+
+  ITensorProxyPtr as_tensor(const OpConverterParams* params);
 
   TRT_ShapedWeights& weights() {
     DCHECK(is_weights());
@@ -288,4 +292,4 @@ class TRT_TensorOrWeights {
 }  // namespace tensorflow
 
 #endif  // GOOGLE_CUDA && GOOGLE_TENSORRT
-#endif  // TENSORFLOW_COMPILER_TF2TENSORRT_CONVERT_TRT_WEIGHTS_H_
+#endif  // TENSORFLOW_COMPILER_TF2TENSORRT_CONVERT_WEIGHTS_H_

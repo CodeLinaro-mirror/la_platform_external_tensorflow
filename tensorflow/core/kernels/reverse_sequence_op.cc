@@ -25,7 +25,8 @@ limitations under the License.
 
 #include <memory>
 #include <vector>
-#include "third_party/eigen3/unsupported/Eigen/CXX11/Tensor"
+
+#include "unsupported/Eigen/CXX11/Tensor"  // from @eigen_archive
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/register_types.h"
 #include "tensorflow/core/framework/tensor.h"
@@ -97,8 +98,8 @@ void CheckErrorsGPU(OpKernelContext* context, int batch_dim, int seq_dim) {
 }
 
 template <>
-void CheckErrors<GPUDevice, int32>(OpKernelContext* context, int batch_dim,
-                                   int seq_dim) {
+void CheckErrors<GPUDevice, int32_t>(OpKernelContext* context, int batch_dim,
+                                     int seq_dim) {
   CheckErrorsGPU(context, batch_dim, seq_dim);
 }
 
@@ -163,10 +164,11 @@ class ReverseSequenceOp : public OpKernel {
   }
 
  private:
-  int32 batch_dim_;
-  int32 seq_dim_;
+  int32_t batch_dim_;
+  int32_t seq_dim_;
 
-  TF_DISALLOW_COPY_AND_ASSIGN(ReverseSequenceOp);
+  ReverseSequenceOp(const ReverseSequenceOp&) = delete;
+  void operator=(const ReverseSequenceOp&) = delete;
 };
 
 #define REGISTER_REVERSE_SEQUENCE(type, len_type)                \

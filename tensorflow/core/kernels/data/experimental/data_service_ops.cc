@@ -62,8 +62,7 @@ RegisterDatasetOp::RegisterDatasetOp(OpKernelConstruction* ctx)
   int64_t external_state_policy_int;
   OP_REQUIRES_OK(
       ctx, ctx->GetAttr(kExternalStatePolicy, &external_state_policy_int));
-  external_state_policy_ =
-      SerializationContext::ExternalStatePolicy(external_state_policy_int);
+  external_state_policy_ = ExternalStatePolicy(external_state_policy_int);
 
   if (ctx->HasAttr(kElementSpec)) {
     tstring element_spec;
@@ -86,6 +85,7 @@ RegisterDatasetOp::RegisterDatasetOp(OpKernelConstruction* ctx)
 }
 
 void RegisterDatasetOp::Compute(OpKernelContext* ctx) {
+  VLOG(1) << "Registering dataset with tf.data service";
   DatasetBase* dataset;
   OP_REQUIRES_OK(ctx, GetDatasetFromVariantTensor(ctx->input(0), &dataset));
 
@@ -103,8 +103,8 @@ void RegisterDatasetOp::Compute(OpKernelContext* ctx) {
   params.external_state_policy = external_state_policy_;
   SerializationContext serialization_ctx(params);
   DatasetDef dataset_def;
-  Status s = AsGraphDef(dataset, std::move(serialization_ctx),
-                        dataset_def.mutable_graph());
+  absl::Status s = AsGraphDef(dataset, std::move(serialization_ctx),
+                              dataset_def.mutable_graph());
   if (!s.ok()) {
     OP_REQUIRES_OK(
         ctx,
@@ -147,7 +147,7 @@ void RegisterDatasetOp::Compute(OpKernelContext* ctx) {
                      dataset_def, metadata, requested_dataset_id, dataset_id);
                },
                /*description=*/
-               strings::StrCat("register dataset with dispatcher at ", address),
+               absl::StrCat("register dataset with dispatcher at ", address),
                deadline_micros));
 
   if (op_version_ >= 2) {
@@ -166,6 +166,7 @@ void RegisterDatasetOp::Compute(OpKernelContext* ctx) {
     auto output_dataset_id = output->tensor<int64_t, /*NDIMS=*/0>();
     output_dataset_id() = dataset_id_int;
   }
+  VLOG(1) << "dataset successfully registered with tf.data service";
 }
 
 REGISTER_KERNEL_BUILDER(Name(kRegisterDatasetV1).Device(DEVICE_CPU),

@@ -21,13 +21,22 @@ limitations under the License.
 #define EIGEN_USE_GPU
 #endif  // GOOGLE_CUDA || TENSORFLOW_USE_ROCM
 
+#if !defined(PLUGGABLE_DEVICE_SUPPORTED_MACOS) && defined(__APPLE__) && \
+    !defined(ANDROID) && !defined(__ANDROID__) &&                       \
+    (!defined(TARGET_OS_IOS) || !TARGET_OS_IOS)
+#define PLUGGABLE_DEVICE_SUPPORTED_MACOS 1
+#endif
+
 #include "tensorflow/core/kernels/strided_slice_op.h"
 
-#include "third_party/eigen3/unsupported/Eigen/CXX11/Tensor"
+#include "absl/base/prefetch.h"
+#include "unsupported/Eigen/CXX11/Tensor"  // from @eigen_archive
 #include "tensorflow/core/framework/bounds_check.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/op_requires.h"
 #include "tensorflow/core/framework/register_types.h"
+#include "tensorflow/core/framework/resource_handle.h"
+#include "tensorflow/core/framework/resource_mgr.h"
 #include "tensorflow/core/framework/tensor.h"
 #include "tensorflow/core/kernels/dense_update_functor.h"
 #include "tensorflow/core/kernels/inplace_ops_functor.h"
@@ -40,7 +49,6 @@ limitations under the License.
 #include "tensorflow/core/lib/core/status.h"
 #include "tensorflow/core/lib/gtl/array_slice.h"
 #include "tensorflow/core/platform/errors.h"
-#include "tensorflow/core/platform/prefetch.h"
 #include "tensorflow/core/platform/status.h"
 #include "tensorflow/core/util/strided_slice_op.h"
 
@@ -50,8 +58,8 @@ namespace {
 template <typename T>
 struct MemCpyFunctor {
   // Returns true if the copy was made with memcpy, false otherwise.
-  bool Copy(const Tensor& input, const gtl::InlinedVector<int64_t, 4>& begin,
-            const gtl::InlinedVector<int64_t, 4>& end, Tensor* result) {
+  bool Copy(const Tensor& input, const absl::InlinedVector<int64_t, 4UL>& begin,
+            const absl::InlinedVector<int64_t, 4UL>& end, Tensor* result) {
     if (DataTypeCanUseMemcpy(DataTypeToEnum<T>::v())) {
       auto in = input.tensor<T, 2>();
       auto output = result->tensor<T, 2>();
@@ -59,8 +67,8 @@ struct MemCpyFunctor {
       for (int row_in = begin[0], row_out = 0; row_in < end[0];
            ++row_in, ++row_out) {
         if (row_in + 1 < end[0]) {
-          port::prefetch<port::PREFETCH_HINT_T0>(&output(row_in + 1, 0));
-          port::prefetch<port::PREFETCH_HINT_T0>(&in(row_in + 1, begin[1]));
+          absl::PrefetchToLocalCache(&output(row_in + 1, 0));
+          absl::PrefetchToLocalCache(&in(row_in + 1, begin[1]));
         }
         memcpy(&output(row_out, 0), &in(row_in, begin[1]),
                (end[1] - begin[1]) * sizeof(T));
@@ -73,8 +81,8 @@ struct MemCpyFunctor {
 
 template <>
 struct MemCpyFunctor<ResourceHandle> {
-  bool Copy(const Tensor& input, const gtl::InlinedVector<int64_t, 4>& begin,
-            const gtl::InlinedVector<int64_t, 4>& end, Tensor* result) {
+  bool Copy(const Tensor& input, const absl::InlinedVector<int64_t, 4UL>& begin,
+            const absl::InlinedVector<int64_t, 4UL>& end, Tensor* result) {
     return false;
   }
 };
@@ -98,9 +106,9 @@ class StridedSliceOp : public OpKernel {
     bool is_identity = true;
     bool slice_dim0 = true;
     bool is_simple_slice = true;
-    gtl::InlinedVector<int64_t, 4> begin;
-    gtl::InlinedVector<int64_t, 4> end;
-    gtl::InlinedVector<int64_t, 4> strides;
+    absl::InlinedVector<int64_t, 4UL> begin;
+    absl::InlinedVector<int64_t, 4UL> end;
+    absl::InlinedVector<int64_t, 4UL> strides;
 
     OP_REQUIRES_OK(
         context, ValidateStridedSliceOp(
@@ -184,8 +192,8 @@ class StridedSliceOp : public OpKernel {
   }
 
  private:
-  int32 begin_mask, end_mask;
-  int32 ellipsis_mask, new_axis_mask, shrink_axis_mask;
+  int32_t begin_mask, end_mask;
+  int32_t ellipsis_mask, new_axis_mask, shrink_axis_mask;
 };
 
 template <typename Device, typename T>
@@ -206,9 +214,9 @@ class StridedSliceGradOp : public OpKernel {
     bool is_identity = true;
     bool slice_dim0 = true;
     bool is_simple_slice = true;
-    gtl::InlinedVector<int64_t, 4> begin;
-    gtl::InlinedVector<int64_t, 4> end;
-    gtl::InlinedVector<int64_t, 4> strides;
+    absl::InlinedVector<int64_t, 4UL> begin;
+    absl::InlinedVector<int64_t, 4UL> end;
+    absl::InlinedVector<int64_t, 4UL> strides;
 
     TensorShape input_shape;
     const Tensor& input_shape_tensor = context->input(0);
@@ -217,9 +225,9 @@ class StridedSliceGradOp : public OpKernel {
         errors::InvalidArgument("shape must be 1-D, got shape.shape = ",
                                 input_shape_tensor.shape().DebugString()));
     if (input_shape_tensor.dtype() == DT_INT32) {
-      OP_REQUIRES_OK(
-          context, TensorShapeUtils::MakeShape(input_shape_tensor.vec<int32>(),
-                                               &input_shape));
+      OP_REQUIRES_OK(context,
+                     TensorShapeUtils::MakeShape(
+                         input_shape_tensor.vec<int32_t>(), &input_shape));
     } else if (input_shape_tensor.dtype() == DT_INT64) {
       OP_REQUIRES_OK(context,
                      TensorShapeUtils::MakeShape(
@@ -278,8 +286,8 @@ class StridedSliceGradOp : public OpKernel {
   }
 
  private:
-  int32 begin_mask, end_mask;
-  int32 ellipsis_mask, new_axis_mask, shrink_axis_mask;
+  int32_t begin_mask, end_mask;
+  int32_t ellipsis_mask, new_axis_mask, shrink_axis_mask;
 };
 
 template <typename Device, typename T, bool isTensor>
@@ -301,9 +309,9 @@ class StridedSliceAssignOp : public OpKernel {
     bool is_identity = true;
     bool slice_dim0 = true;
     bool is_simple_slice = true;
-    gtl::InlinedVector<int64_t, 4> begin;
-    gtl::InlinedVector<int64_t, 4> end;
-    gtl::InlinedVector<int64_t, 4> strides;
+    absl::InlinedVector<int64_t, 4UL> begin;
+    absl::InlinedVector<int64_t, 4UL> end;
+    absl::InlinedVector<int64_t, 4UL> strides;
 
     Tensor* old_lhs = nullptr;
     Tensor tmp;
@@ -322,8 +330,9 @@ class StridedSliceAssignOp : public OpKernel {
     } else {
       if (context->input_dtype(0) == DT_RESOURCE) {
         core::RefCountPtr<Var> v;
-        OP_REQUIRES_OK(
-            context, LookupResource(context, HandleFromInput(context, 0), &v));
+        ResourceHandle handle;
+        OP_REQUIRES_OK(context, HandleFromInput(context, 0, &handle));
+        OP_REQUIRES_OK(context, LookupResource(context, handle, &v));
         OP_REQUIRES_OK(context,
                        EnsureSparseVariableAccess<Device, T>(context, v.get()));
         mutex_lock ml(*v->mu());
@@ -405,8 +414,8 @@ class StridedSliceAssignOp : public OpKernel {
   }
 
  private:
-  int32 begin_mask, end_mask;
-  int32 ellipsis_mask, new_axis_mask, shrink_axis_mask;
+  int32_t begin_mask, end_mask;
+  int32_t ellipsis_mask, new_axis_mask, shrink_axis_mask;
 };
 
 #define REGISTER_STRIDED_SLICE(type)                                    \
@@ -450,6 +459,8 @@ class StridedSliceAssignOp : public OpKernel {
 
 TF_CALL_ALL_TYPES(REGISTER_STRIDED_SLICE);
 TF_CALL_QUANTIZED_TYPES(REGISTER_STRIDED_SLICE);
+TF_CALL_float8_e5m2(REGISTER_STRIDED_SLICE);
+TF_CALL_float8_e4m3fn(REGISTER_STRIDED_SLICE);
 
 #undef REGISTER_STRIDED_SLICE
 
@@ -494,10 +505,7 @@ TF_CALL_QUANTIZED_TYPES(REGISTER_STRIDED_SLICE);
                               .HostMemory("strides"),                   \
                           StridedSliceAssignOp<GPUDevice, type, true>)
 
-TF_CALL_uint8(REGISTER_GPU);
-TF_CALL_int8(REGISTER_GPU);
-TF_CALL_int64(REGISTER_GPU);
-TF_CALL_uint32(REGISTER_GPU);
+TF_CALL_INTEGRAL_TYPES_NO_INT32(REGISTER_GPU);
 TF_CALL_GPU_ALL_TYPES(REGISTER_GPU);
 
 // A special GPU kernel for int32.
@@ -505,6 +513,58 @@ TF_CALL_GPU_ALL_TYPES(REGISTER_GPU);
 // registration requires all int32 inputs and outputs to be in host memory.
 REGISTER_KERNEL_BUILDER(Name("StridedSlice")
                             .Device(DEVICE_GPU)
+                            .TypeConstraint<int32_t>("T")
+                            .HostMemory("input")
+                            .HostMemory("begin")
+                            .HostMemory("end")
+                            .HostMemory("strides")
+                            .HostMemory("output"),
+                        StridedSliceOp<CPUDevice, int32_t>);
+REGISTER_KERNEL_BUILDER(Name("StridedSliceGrad")
+                            .Device(DEVICE_GPU)
+                            .TypeConstraint<int32_t>("T")
+                            .HostMemory("shape")
+                            .HostMemory("begin")
+                            .HostMemory("end")
+                            .HostMemory("strides")
+                            .HostMemory("dy")
+                            .HostMemory("output"),
+                        StridedSliceGradOp<CPUDevice, int32_t>);
+REGISTER_KERNEL_BUILDER(Name("StridedSliceAssign")
+                            .Device(DEVICE_GPU)
+                            .TypeConstraint<int32_t>("T")
+                            .HostMemory("ref")
+                            .HostMemory("begin")
+                            .HostMemory("end")
+                            .HostMemory("strides")
+                            .HostMemory("value"),
+                        StridedSliceAssignOp<CPUDevice, int32_t, false>);
+REGISTER_KERNEL_BUILDER(Name("ResourceStridedSliceAssign")
+                            .Device(DEVICE_GPU)
+                            .TypeConstraint<int32_t>("T")
+                            .HostMemory("ref")
+                            .HostMemory("begin")
+                            .HostMemory("end")
+                            .HostMemory("strides")
+                            .HostMemory("value"),
+                        StridedSliceAssignOp<CPUDevice, int32_t, false>);
+REGISTER_KERNEL_BUILDER(Name("TensorStridedSliceUpdate")
+                            .Device(DEVICE_GPU)
+                            .TypeConstraint<int32_t>("T")
+                            .HostMemory("input")
+                            .HostMemory("begin")
+                            .HostMemory("end")
+                            .HostMemory("strides")
+                            .HostMemory("value")
+                            .HostMemory("output"),
+                        StridedSliceAssignOp<CPUDevice, int32_t, true>);
+#undef REGISTER_GPU
+
+#endif  // GOOGLE_CUDA || TENSORFLOW_USE_ROCM
+
+#if defined(PLUGGABLE_DEVICE_SUPPORTED_MACOS)
+REGISTER_KERNEL_BUILDER(Name("StridedSlice")
+                            .Device(DEVICE_DEFAULT)
                             .TypeConstraint<int32>("T")
                             .HostMemory("input")
                             .HostMemory("begin")
@@ -513,7 +573,7 @@ REGISTER_KERNEL_BUILDER(Name("StridedSlice")
                             .HostMemory("output"),
                         StridedSliceOp<CPUDevice, int32>);
 REGISTER_KERNEL_BUILDER(Name("StridedSliceGrad")
-                            .Device(DEVICE_GPU)
+                            .Device(DEVICE_DEFAULT)
                             .TypeConstraint<int32>("T")
                             .HostMemory("shape")
                             .HostMemory("begin")
@@ -523,35 +583,29 @@ REGISTER_KERNEL_BUILDER(Name("StridedSliceGrad")
                             .HostMemory("output"),
                         StridedSliceGradOp<CPUDevice, int32>);
 REGISTER_KERNEL_BUILDER(Name("StridedSliceAssign")
-                            .Device(DEVICE_GPU)
+                            .Device(DEVICE_DEFAULT)
                             .TypeConstraint<int32>("T")
                             .HostMemory("ref")
                             .HostMemory("begin")
                             .HostMemory("end")
-                            .HostMemory("strides")
-                            .HostMemory("value"),
+                            .HostMemory("strides"),
                         StridedSliceAssignOp<CPUDevice, int32, false>);
 REGISTER_KERNEL_BUILDER(Name("ResourceStridedSliceAssign")
-                            .Device(DEVICE_GPU)
+                            .Device(DEVICE_DEFAULT)
                             .TypeConstraint<int32>("T")
                             .HostMemory("ref")
                             .HostMemory("begin")
                             .HostMemory("end")
-                            .HostMemory("strides")
-                            .HostMemory("value"),
+                            .HostMemory("strides"),
                         StridedSliceAssignOp<CPUDevice, int32, false>);
 REGISTER_KERNEL_BUILDER(Name("TensorStridedSliceUpdate")
-                            .Device(DEVICE_GPU)
+                            .Device(DEVICE_DEFAULT)
                             .TypeConstraint<int32>("T")
                             .HostMemory("input")
                             .HostMemory("begin")
                             .HostMemory("end")
-                            .HostMemory("strides")
-                            .HostMemory("value")
-                            .HostMemory("output"),
+                            .HostMemory("strides"),
                         StridedSliceAssignOp<CPUDevice, int32, true>);
-#undef REGISTER_GPU
-
-#endif  // GOOGLE_CUDA || TENSORFLOW_USE_ROCM
+#endif
 
 }  // namespace tensorflow

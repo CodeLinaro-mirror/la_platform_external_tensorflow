@@ -27,7 +27,11 @@ cc_defaults {
     name: "tflite_defaults",
     vendor_available: true,
     host_supported: true,
+    include_dirs: [
+        "external/abseil-cpp",
+    ],
     header_libs: [
+        "libeigen",
         "tensorflow_headers",
     ],
     generated_headers: [
@@ -49,16 +53,47 @@ cc_defaults {
 cc_library_static {
     name: "libtflite_context",
     defaults: ["tflite_defaults"],
-    srcs: ["c/common.cc"],
+    srcs: [
+        "core/c/common.cc",
+        "c/common_internal.cc",
+        "c/c_api_opaque_internal.cc",
+        "core/c/c_api.cc",
+        "core/c/c_api_opaque.cc",
+        "core/c/c_api_experimental.cc",
+        "core/c/operator.cc",
+    ],
+    header_libs: [
+        "flatbuffer_headers",
+    ],
 }
 
 cc_library_static {
     name: "libtflite_framework",
     defaults: ["tflite_defaults"],
     srcs: [
-        "allocation.cc",
+        ":libtflite_framework_compiler_srcs",
+        "array.cc",
         "arena_planner.cc",
-        "core/api/error_reporter.cc",
+        "core/create_op_resolver_with_builtin_ops.cc",
+        "delegates/interpreter_utils.cc",
+        "core/async/async_signature_runner.cc",
+        "core/async/async_subgraph.cc",
+        "core/async/task_internal.cc",
+        "core/async/c/async_kernel.cc",
+        "core/async/c/task.cc",
+        "core/async/c/async_signature_runner.cc",
+        "core/async/interop/attribute_map_internal.cc",
+        "core/async/interop/variant.cc",
+        "core/async/interop/reconcile_fns.cc",
+        "core/async/interop/c/attribute_map.cc",
+        "core/async/interop/c/constants.cc",
+        "core/async/interop/c/types.cc",
+        "kernels/internal/tensor_ctypes.cc",
+        "kernels/internal/opaque_tensor_ctypes.cc",
+        "kernels/internal/runtime_shape.cc",
+        "profiling/telemetry/telemetry.cc",
+        "profiling/telemetry/profiler.cc",
+        "profiling/telemetry/c/telemetry_setting_internal.cc",
         "core/api/flatbuffer_conversions.cc",
         "core/api/op_resolver.cc",
         "core/api/tensor_utils.cc",
@@ -72,9 +107,9 @@ cc_library_static {
         "experimental/resource/static_hashtable.cc",
         "external_cpu_backend_context.cc",
         "graph_info.cc",
-        "interpreter.cc",
-        "interpreter_builder.cc",
-        "interpreter_experimental.cc",
+        "core/interpreter.cc",
+        "core/interpreter_builder.cc",
+        "core/interpreter_experimental.cc",
         "kernels/assign_variable.cc",
         "kernels/broadcast_args.cc",
         "kernels/conv3d_transpose.cc",
@@ -90,8 +125,6 @@ cc_library_static {
         "kernels/var_handle.cc",
         "minimal_logging.cc",
         "minimal_logging_android.cc",
-        "mmap_allocation.cc",
-        "model_builder.cc",
         "mutable_op_resolver.cc",
         "nnapi/nnapi_implementation.cc",
         "nnapi/nnapi_util.cc",
@@ -100,19 +133,22 @@ cc_library_static {
         "profiling/atrace_profiler.cc",
         "profiling/platform_profiler.cc",
         "profiling/root_profiler.cc",
-        "schema/schema_utils.cc",
-        "signature_runner.cc",
+        "core/signature_runner.cc",
         "simple_memory_arena.cc",
         "stderr_reporter.cc",
         "string_util.cc",
         "tflite_with_xnnpack_optional.cc",
         "util.cc",
     ],
+    // Include global external/ paths to resolve upstream third-party headers (e.g., <farmhash.h>) without modifying C++ sources.
     include_dirs: [
         "external/FP16",
         "external/libtextclassifier/native/",
+        "external/libtextclassifier/native/utils/hash/",
     ],
-    generated_headers: ["libtflite_mutable_schema"],
+    generated_headers: [
+        "libtflite_mutable_schema",
+    ],
     whole_static_libs: [
         "libtextclassifier_hash_static",
     ],
@@ -138,7 +174,8 @@ cc_library_shared {
         "libfft2d",
         "libflatbuffers-cpp",
         "libruy_static",
-    ],
+    ] + TF_ABSL_LIBS,
+    export_static_lib_headers: TF_ABSL_LIBS,
     shared_libs: [
         "libtextclassifier_hash",
     ],
@@ -154,6 +191,7 @@ cc_library_shared {
 cc_library_shared {
     name: "libtensorflowlite_c",
     defaults: ["tflite_defaults"],
+    static_libs: TF_ABSL_LIBS,
     whole_static_libs: ["libtflite_static"],
     stl: "libc++_static",
     version_script: "c/version_script.lds",
@@ -168,6 +206,7 @@ genrule {
         "testdata/add_quantized.bin",
         "testdata/custom_sinh.bin",
         "testdata/multi_signatures.bin",
+        "testdata/no_signatures.bin",
     ],
     cmd: "mkdir -p $(genDir)/tensorflow/lite/testdata && " +
         "cp $(in) $(genDir)/tensorflow/lite/testdata/",
@@ -176,6 +215,7 @@ genrule {
         "tensorflow/lite/testdata/add_quantized.bin",
         "tensorflow/lite/testdata/custom_sinh.bin",
         "tensorflow/lite/testdata/multi_signatures.bin",
+        "tensorflow/lite/testdata/no_signatures.bin",
     ],
 }
 
@@ -213,6 +253,7 @@ cc_library_shared {
     header_libs: [
         "flatbuffer_headers",
         "jni_headers",
+        "libeigen",
         "tensorflow_headers",
     ],
     static_libs: [

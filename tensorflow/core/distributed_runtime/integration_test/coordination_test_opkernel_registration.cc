@@ -13,7 +13,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include "tensorflow/core/distributed_runtime/coordination/coordination_service_agent.h"
+#include <cstdint>
+
+#include "absl/log/log.h"
+#include "absl/status/status.h"
+#include "absl/strings/cord.h"
+#include "xla/tsl/distributed_runtime/coordination/coordination_service_agent.h"
+#include "xla/tsl/distributed_runtime/coordination/coordination_service_error_util.h"
 #include "tensorflow/core/framework/common_shape_fns.h"
 #include "tensorflow/core/framework/op.h"
 #include "tensorflow/core/framework/op_kernel.h"
@@ -38,20 +44,20 @@ class TestSetConfigKeyValueOp : public OpKernel {
     const Tensor* key_tensor;
     OP_REQUIRES_OK(ctx, ctx->input("key", &key_tensor));
     OP_REQUIRES(ctx, TensorShapeUtils::IsScalar(key_tensor->shape()),
-                errors::InvalidArgument("Key must be scalar."));
-    const string& config_key = key_tensor->scalar<tstring>()();
+                absl::InvalidArgumentError("Key must be scalar."));
+    const std::string& config_key = key_tensor->scalar<tstring>()();
     const Tensor* val_tensor;
     OP_REQUIRES_OK(ctx, ctx->input("value", &val_tensor));
     OP_REQUIRES(ctx, TensorShapeUtils::IsScalar(key_tensor->shape()),
-                errors::InvalidArgument("Value must be scalar."));
-    const string& config_value = val_tensor->scalar<tstring>()();
+                absl::InvalidArgumentError("Value must be scalar."));
+    const std::string& config_value = val_tensor->scalar<tstring>()();
     LOG(INFO) << "TestSetConfigKeyValueOp key=" << config_key
               << "value=" << config_value;
     auto* coord_agent = ctx->coordination_service_agent();
     if (coord_agent == nullptr || !coord_agent->IsInitialized()) {
-      ctx->SetStatus(
-          errors::Internal("Coordination service agent is not instantiated or "
-                           "initialized properly."));
+      ctx->SetStatus(absl::InternalError(
+          "Coordination service agent is not instantiated or "
+          "initialized properly."));
       return;
     }
     OP_REQUIRES_OK(ctx, coord_agent->InsertKeyValue(config_key, config_value));
@@ -83,15 +89,15 @@ class TestGetConfigKeyValueOp : public OpKernel {
     const Tensor* key_tensor;
     OP_REQUIRES_OK(ctx, ctx->input("key", &key_tensor));
     OP_REQUIRES(ctx, TensorShapeUtils::IsScalar(key_tensor->shape()),
-                errors::InvalidArgument("Key must be scalar."));
-    const string& config_key = key_tensor->scalar<tstring>()();
+                absl::InvalidArgumentError("Key must be scalar."));
+    const std::string& config_key = key_tensor->scalar<tstring>()();
     LOG(INFO) << "TestGetConfigKeyValueOp key=" << config_key;
 
     auto* coord_agent = ctx->coordination_service_agent();
     if (coord_agent == nullptr || !coord_agent->IsInitialized()) {
-      ctx->SetStatus(
-          errors::Internal("Coordination service agent is not instantiated or "
-                           "initialized properly."));
+      ctx->SetStatus(absl::InternalError(
+          "Coordination service agent is not instantiated or "
+          "initialized properly."));
       return;
     }
     auto status_or_val = blocking_ ? coord_agent->GetKeyValue(config_key)
@@ -102,7 +108,7 @@ class TestGetConfigKeyValueOp : public OpKernel {
     OP_REQUIRES_OK(
         ctx, ctx->allocate_output("value", key_tensor->shape(), &val_tensor));
     auto value = val_tensor->scalar<tstring>()();
-    val_tensor->scalar<tstring>()() = status_or_val.ValueOrDie();
+    val_tensor->scalar<tstring>()() = status_or_val.value();
   }
 
  private:
@@ -110,6 +116,51 @@ class TestGetConfigKeyValueOp : public OpKernel {
 };
 REGISTER_KERNEL_BUILDER(Name("TestGetConfigKeyValue").Device(DEVICE_DEFAULT),
                         TestGetConfigKeyValueOp);
+
+REGISTER_OP("TestReportErrorToCluster")
+    .Input("error_code: int32")
+    .Input("error_message: string")
+    .SetIsStateful()  // side-effective op
+    .SetShapeFn(tensorflow::shape_inference::UnknownShape)
+    .Doc(R"doc(
+Test op report errors to coordination service.
+)doc");
+
+// Kernel that reports errors to coordination service.
+class TestReportErrorToClusterOp : public OpKernel {
+ public:
+  explicit TestReportErrorToClusterOp(OpKernelConstruction* ctx)
+      : OpKernel(ctx) {}
+
+  void Compute(OpKernelContext* ctx) override {
+    const Tensor* error_code_tensor;
+    OP_REQUIRES_OK(ctx, ctx->input("error_code", &error_code_tensor));
+    OP_REQUIRES(ctx, TensorShapeUtils::IsScalar(error_code_tensor->shape()),
+                absl::InvalidArgumentError("Error code must be scalar."));
+    const int& error_code = error_code_tensor->scalar<int32_t>()();
+    const Tensor* error_message_tensor;
+    OP_REQUIRES_OK(ctx, ctx->input("error_message", &error_message_tensor));
+    OP_REQUIRES(ctx, TensorShapeUtils::IsScalar(error_message_tensor->shape()),
+                absl::InvalidArgumentError("Error message must be scalar."));
+    const std::string& error_message =
+        error_message_tensor->scalar<tstring>()();
+    LOG(INFO) << "TestReportErrorToClusterOp error_code=" << error_code
+              << " error_message=" << error_message;
+    auto* coord_agent = ctx->coordination_service_agent();
+    if (coord_agent == nullptr || !coord_agent->IsInitialized()) {
+      ctx->SetStatus(absl::InternalError(
+          "Coordination service agent is not instantiated or "
+          "initialized properly."));
+      return;
+    }
+    absl::Status s(static_cast<absl::StatusCode>(error_code), error_message);
+    s.SetPayload(tsl::CoordinationErrorPayloadKey(),
+                 absl::Cord("testing error payload"));
+    OP_REQUIRES_OK(ctx, coord_agent->ReportError(s));
+  }
+};
+REGISTER_KERNEL_BUILDER(Name("TestReportErrorToCluster").Device(DEVICE_DEFAULT),
+                        TestReportErrorToClusterOp);
 
 }  // namespace
 }  // namespace tensorflow

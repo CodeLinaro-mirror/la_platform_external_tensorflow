@@ -24,7 +24,7 @@ import os
 import time
 
 from tensorflow.python.checkpoint import checkpoint_management
-from tensorflow.python.distribute import distribution_strategy_context
+from tensorflow.python.distribute import distribute_lib
 from tensorflow.python.framework import ops
 from tensorflow.python.ops import io_ops
 from tensorflow.python.ops import resource_variable_ops
@@ -50,6 +50,18 @@ def load_checkpoint(ckpt_dir_or_file):
   If `ckpt_dir_or_file` resolves to a directory with multiple checkpoints,
   reader for the latest checkpoint is returned.
 
+  Example usage:
+
+  ```python
+  import tensorflow as tf
+  a = tf.Variable(1.0)
+  b = tf.Variable(2.0)
+  ckpt = tf.train.Checkpoint(var_list={'a': a, 'b': b})
+  ckpt_path = ckpt.save('tmp-ckpt')
+  reader= tf.train.load_checkpoint(ckpt_path)
+  print(reader.get_tensor('var_list/a/.ATTRIBUTES/VARIABLE_VALUE'))  # 1.0
+  ```
+
   Args:
     ckpt_dir_or_file: Directory with checkpoints file or path to checkpoint
       file.
@@ -71,6 +83,22 @@ def load_checkpoint(ckpt_dir_or_file):
 @tf_export("train.load_variable")
 def load_variable(ckpt_dir_or_file, name):
   """Returns the tensor value of the given variable in the checkpoint.
+
+  When the variable name is unknown, you can use `tf.train.list_variables` to
+  inspect all the variable names.
+
+  Example usage:
+
+  ```python
+  import tensorflow as tf
+  a = tf.Variable(1.0)
+  b = tf.Variable(2.0)
+  ckpt = tf.train.Checkpoint(var_list={'a': a, 'b': b})
+  ckpt_path = ckpt.save('tmp-ckpt')
+  var= tf.train.load_variable(
+      ckpt_path, 'var_list/a/.ATTRIBUTES/VARIABLE_VALUE')
+  print(var)  # 1.0
+  ```
 
   Args:
     ckpt_dir_or_file: Directory with checkpoints file or path to checkpoint.
@@ -94,7 +122,7 @@ def list_variables(ckpt_dir_or_file):
 
   Example usage:
 
-    ```python
+  ```python
   import tensorflow as tf
   import os
   ckpt_directory = "/tmp/training_checkpoints/ckpt"
@@ -197,23 +225,22 @@ def checkpoints_iterator(checkpoint_dir,
   while True:
     new_checkpoint_path = wait_for_new_checkpoint(
         checkpoint_dir, checkpoint_path, timeout=timeout)
-    if new_checkpoint_path is None:
-      if not timeout_fn:
-        # timed out
-        logging.info("Timed-out waiting for a checkpoint.")
-        return
-      if timeout_fn():
-        # The timeout_fn indicated that we are truly done.
-        return
-      else:
-        # The timeout_fn indicated that more checkpoints may come.
-        continue
-    start = time.time()
-    checkpoint_path = new_checkpoint_path
-    yield checkpoint_path
-    time_to_next_eval = start + min_interval_secs - time.time()
-    if time_to_next_eval > 0:
-      time.sleep(time_to_next_eval)
+    if new_checkpoint_path:
+      start = time.time()
+      checkpoint_path = new_checkpoint_path
+      yield checkpoint_path
+      time_to_next_eval = start + min_interval_secs - time.time()
+      if time_to_next_eval > 0:
+        time.sleep(time_to_next_eval)
+    elif timeout_fn is None:
+      # No way to determine if any additional checkpoints will be generated.
+      logging.info("Timed-out waiting for a checkpoint (without timeout_fn).")
+      return
+    # Check if more new checkpoints may be generated.
+    if timeout_fn is not None and timeout_fn():
+      # The timeout_fn indicated that we are truly done.
+      logging.info("Done. No new checkpoints will be generated.")
+      return
 
 
 @tf_export(v1=["train.init_from_checkpoint"])
@@ -344,10 +371,10 @@ def init_from_checkpoint(ckpt_dir_or_file, assignment_map):
   """
   init_from_checkpoint_fn = lambda _: _init_from_checkpoint(
       ckpt_dir_or_file, assignment_map)
-  if distribution_strategy_context.get_cross_replica_context():
+  if distribute_lib.get_cross_replica_context():
     init_from_checkpoint_fn(None)
   else:
-    distribution_strategy_context.get_replica_context().merge_call(
+    distribute_lib.get_replica_context().merge_call(
         init_from_checkpoint_fn)
 
 

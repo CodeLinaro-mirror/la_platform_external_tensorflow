@@ -67,11 +67,11 @@ void RunPassAndCompare(const GraphDef& original,
   GraphDef rewritten;
   RunPass(original, &rewritten);
 
-  std::vector<string> errors;
+  std::vector<std::string> errors;
   errors.push_back(absl::StrCat("Graphs did not match.\n  Rewritten graph:\n",
                                 SummarizeGraphDef(rewritten)));
   for (const GraphDef& alternative : expected_alternatives) {
-    string diff;
+    std::string diff;
     bool graphs_equal = EqualGraphDef(rewritten, alternative, &diff);
     if (graphs_equal) {
       return;
@@ -153,7 +153,8 @@ TEST(IsolatePlacerInspectionRequiredOpsPassTest, FunctionDefinitionNotInGraph) {
       NDef("y", "_Retval", {"f_y:0"}, {{"T", DT_RESOURCE}}),
   });
 
-  FunctionLibraryDefinition flib_def(OpRegistry::Global(), {});
+  FunctionLibraryDefinition flib_def(OpRegistry::Global(),
+                                     FunctionDefLibrary());
   TF_ASSERT_OK(flib_def.AddFunctionDef(func));
   GraphDef rewritten;
   RunPass(original, &rewritten, &flib_def);

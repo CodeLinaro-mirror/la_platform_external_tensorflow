@@ -15,8 +15,12 @@ limitations under the License.
 
 #include "tensorflow/core/ir/importexport/graphdef_import.h"
 
+#include <iterator>
+#include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include "absl/container/flat_hash_map.h"
 #include "llvm/ADT/STLExtras.h"
@@ -37,6 +41,7 @@ limitations under the License.
 #include "tensorflow/core/framework/function.h"
 #include "tensorflow/core/framework/function.pb.h"
 #include "tensorflow/core/framework/graph.pb.h"
+#include "tensorflow/core/framework/graph_debug_info.pb.h"
 #include "tensorflow/core/framework/node_def.pb.h"
 #include "tensorflow/core/framework/node_def_util.h"
 #include "tensorflow/core/framework/op.h"
@@ -44,6 +49,7 @@ limitations under the License.
 #include "tensorflow/core/framework/op_def_builder.h"
 #include "tensorflow/core/framework/versions.pb.h"
 #include "tensorflow/core/graph/graph.h"
+#include "tensorflow/core/graph/graph_debug_info_builder.h"
 #include "tensorflow/core/graph/tensor_id.h"
 #include "tensorflow/core/ir/dialect.h"
 #include "tensorflow/core/ir/importexport/convert_attributes.h"
@@ -54,7 +60,6 @@ limitations under the License.
 #include "tensorflow/core/platform/errors.h"
 #include "tensorflow/core/platform/statusor.h"
 #include "tensorflow/core/platform/stringpiece.h"
-#include "tensorflow/core/protobuf/graph_debug_info.pb.h"
 
 using tensorflow::DataType;
 using tensorflow::DataTypeVector;
@@ -68,6 +73,7 @@ using tensorflow::NodeDef;
 using tensorflow::OpDef;
 using tensorflow::OpRegistrationData;
 using tensorflow::OpRegistry;
+using tensorflow::StackTracesMap;
 using tensorflow::Status;
 using tensorflow::StatusOr;
 using tensorflow::StringPiece;
@@ -93,10 +99,11 @@ class GraphDefImporter {
         unknown_loc_(UnknownLoc::get(ctx_)),
         placeholder_state_(unknown_loc_, "tfg._mlir_placeholder") {
     placeholder_state_.addTypes(dialect_->getControlType());
+    stack_traces_ = LoadTracesFromDebugInfo(debug_info);
   }
 
   // Convert a GraphDef to MLIR module.
-  StatusOr<OwningOpRef<ModuleOp>> ConvertGraphDef(const GraphDef &graph);
+  absl::StatusOr<OwningOpRef<ModuleOp>> ConvertGraphDef(const GraphDef &graph);
 
  private:
   // Convert a function. This function must be thread-safe.
@@ -178,8 +185,8 @@ class GraphDefImporter {
   Status ConvertNodeDef(OpBuilder &builder, ConversionState &s,
                         const NodeDef &node);
   // Resolve a data result reference.
-  static StatusOr<Value> ResolveDataResult(const ResultId &id,
-                                           ResultInfo *info);
+  static absl::StatusOr<Value> ResolveDataResult(const ResultId &id,
+                                                 ResultInfo *info);
 
   // Get a named result.
   struct Result {
@@ -188,7 +195,7 @@ class GraphDefImporter {
     ResultId id;
     ResultInfo *info = nullptr;
   };
-  StatusOr<Result> GetResult(ConversionState &s, StringPiece name);
+  absl::StatusOr<Result> GetResult(ConversionState &s, StringPiece name);
 
   // Convert TF datatypes to unranked MLIR tensor types.
   Status ConvertDataTypesToUnrankedTensorTypes(const DataTypeVector &dtypes,
@@ -200,9 +207,9 @@ class GraphDefImporter {
   // TODO(jeffniu): This is a re-implementation of `ArgNumType` in
   // `core/framework/function.cc` on `NamedAttrList` because the default
   // attributes need to be added. Find a way to do this in one pass.
-  StatusOr<unsigned> ArgNumType(const NamedAttrList &attrs,
-                                const OpDef::ArgDef &arg_def,
-                                SmallVectorImpl<Type> &types);
+  absl::StatusOr<unsigned int> ArgNumType(const NamedAttrList &attrs,
+                                          const OpDef::ArgDef &arg_def,
+                                          SmallVectorImpl<Type> &types);
   // Convert function attributes to MLIR attributes.
   Status ConvertFunctionAttributes(
       const absl::flat_hash_map<StringPiece, StringPiece> &gradient_map,
@@ -230,6 +237,8 @@ class GraphDefImporter {
   Location unknown_loc_;
   // Operation state for creating placeholder ops.
   OperationState placeholder_state_;
+
+  StackTracesMap stack_traces_;
 
   // Map of function OpDefs.
   absl::flat_hash_map<StringPiece, const OpDef *> function_op_defs_;
@@ -261,16 +270,16 @@ static bool IsGenericFunction(const FunctionDef &fdef) {
   return false;
 }
 
-StatusOr<OwningOpRef<ModuleOp>> GraphDefImporter::ConvertGraphDef(
+absl::StatusOr<OwningOpRef<ModuleOp>> GraphDefImporter::ConvertGraphDef(
     const GraphDef &graph) {
   // Create the module.
   OwningOpRef<ModuleOp> module = ModuleOp::create(unknown_loc_);
 
   // Create the graph op.
   auto builder = OpBuilder::atBlockBegin(module->getBody());
-  auto graph_op = builder.create<GraphOp>(
-      module->getLoc(), ConvertVersionAttr(ctx_, graph.versions()));
-  graph_op.nodes().push_back(new Block);
+  auto graph_op = GraphOp::create(builder, module->getLoc(),
+                                  ConvertVersionAttr(ctx_, graph.versions()));
+  graph_op.getNodes().push_back(new Block);
 
   // Populate the function op defs.
   function_op_defs_.reserve(graph.library().function_size());
@@ -286,9 +295,9 @@ StatusOr<OwningOpRef<ModuleOp>> GraphDefImporter::ConvertGraphDef(
     gradient_map.emplace(gradient.function_name(), gradient.gradient_func());
 
   // Convert the graph.
-  ConversionState s(&graph_op.nodes().front(), placeholder_state_);
+  ConversionState s(&graph_op.getNodes().front(), placeholder_state_);
   TF_RETURN_IF_ERROR(
-      ConvertNodes(builder, s, graph.node(), &graph_op.nodes().front()));
+      ConvertNodes(builder, s, graph.node(), &graph_op.getNodes().front()));
 
   // A function to convert a generic or non-generic function.
   const auto convert_func = [this, &gradient_map](GraphFuncOp func_op,
@@ -305,7 +314,7 @@ StatusOr<OwningOpRef<ModuleOp>> GraphDefImporter::ConvertGraphDef(
           ConvertFunctionDef(func_op, gradient_map, function),
           "While importing function: ", function.signature().name());
     }
-    return ::tensorflow::OkStatus();
+    return absl::OkStatus();
   };
 
   // TODO(jeffniu): Don't import functions in parallel if there are too few (how
@@ -325,7 +334,7 @@ StatusOr<OwningOpRef<ModuleOp>> GraphDefImporter::ConvertGraphDef(
     args.reserve(graph.library().function_size());
     for (const FunctionDef &function : graph.library().function()) {
       args.push_back(
-          Argument{builder.create<GraphFuncOp>(unknown_loc_), function});
+          Argument{GraphFuncOp::create(builder, unknown_loc_), function});
     }
     const auto process_func = [&convert_func](Argument &arg) {
       arg.status = convert_func(arg.func, arg.def);
@@ -343,7 +352,7 @@ StatusOr<OwningOpRef<ModuleOp>> GraphDefImporter::ConvertGraphDef(
   } else {
     // Convert the functions.
     for (const FunctionDef &function : graph.library().function()) {
-      auto func_op = builder.create<GraphFuncOp>(unknown_loc_);
+      auto func_op = GraphFuncOp::create(builder, unknown_loc_);
       TF_RETURN_IF_ERROR(convert_func(func_op, function));
     }
   }
@@ -358,8 +367,8 @@ Status GraphDefImporter::ConvertFunctionAttributes(
   // infratructure expectations.
   for (const auto &name_attr : function.attr()) {
     if (name_attr.first.empty()) {
-      return InvalidArgument("Function ", function.signature().name(),
-                             " has an empty attr name");
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Function ", function.signature().name(), " has an empty attr name"));
     }
     // TODO(b/230143351): `ConvertAttributeValue` is a little slow due to
     // `ConvertTensorProto` and `ConvertTensorShapeProto`.
@@ -371,19 +380,19 @@ Status GraphDefImporter::ConvertFunctionAttributes(
   // Convert the first-class attributes.
   const tensorflow::OpDef &signature = function.signature();
   if (signature.name().empty())
-    return InvalidArgument("Function without a name");
-  attrs.append(op.sym_nameAttrName(), b_.getStringAttr(signature.name()));
+    return absl::InvalidArgumentError("Function without a name");
+  attrs.append(op.getSymNameAttrName(), b_.getStringAttr(signature.name()));
 
   if (!signature.description().empty()) {
-    attrs.append(op.descriptionAttrName(),
+    attrs.append(op.getDescriptionAttrName(),
                  b_.getStringAttr(signature.description()));
   }
   if (signature.is_stateful())
-    attrs.append(op.is_statefulAttrName(), b_.getUnitAttr());
+    attrs.append(op.getIsStatefulAttrName(), b_.getUnitAttr());
   auto grad_it = gradient_map.find(signature.name());
   if (grad_it != gradient_map.end()) {
     StringPiece name = grad_it->second;
-    attrs.append(op.gradientAttrName(),
+    attrs.append(op.getGradientAttrName(),
                  FlatSymbolRefAttr::get(ctx_, {name.data(), name.size()}));
   }
 
@@ -400,12 +409,12 @@ Status GraphDefImporter::ConvertFunctionAttributes(
       resource_arg_unique_ids_keys.push_back(unique_id.first);
       resource_arg_unique_ids_values.push_back(unique_id.second);
     }
-    attrs.append(op.resource_arg_unique_ids_keysAttrName(),
+    attrs.append(op.getResourceArgUniqueIdsKeysAttrName(),
                  b_.getI32TensorAttr(resource_arg_unique_ids_keys));
-    attrs.append(op.resource_arg_unique_ids_valuesAttrName(),
+    attrs.append(op.getResourceArgUniqueIdsValuesAttrName(),
                  b_.getI32TensorAttr(resource_arg_unique_ids_values));
   }
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
 Status GraphDefImporter::ConvertArgumentAttributes(const OpDef::ArgDef &def,
@@ -428,7 +437,7 @@ Status GraphDefImporter::ConvertArgumentAttributes(const OpDef::ArgDef &def,
                         ConvertAttribute(def.experimental_full_type(), b_));
     attrs.append(dialect_->getTfgFullTypeAttrIdentifier(), full_type);
   }
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
 Location GraphDefImporter::ConvertLocation(const NodeDef &node) {
@@ -441,7 +450,7 @@ Location GraphDefImporter::ConvertLocation(const NodeDef &node) {
 
   SmallVector<Location> node_locs;
   node_locs.reserve(original_nodes.size());
-  for (auto &it : llvm::enumerate(original_nodes)) {
+  for (const auto &it : llvm::enumerate(original_nodes)) {
     std::string func_name =
         it.index() < original_funcs.size() ? original_funcs[it.index()] : "";
     node_locs.push_back(ConvertLocation(it.value(), func_name));
@@ -459,15 +468,19 @@ Location GraphDefImporter::ConvertLocation(StringRef node_name,
   auto name_loc_id = b_.getStringAttr(name_loc);
 
   SmallVector<Location> locs;
-  const auto &traces = debug_info_.traces();
+
   // Try to find a stack trace to convert to locations.
-  auto it = traces.find(debug_info_key);
-  if (it != traces.end()) {
-    const auto &trace = it->second;
-    locs.reserve(trace.file_line_cols_size());
-    for (const auto &loc : trace.file_line_cols()) {
-      auto file_name = b_.getStringAttr(debug_info_.files(loc.file_index()));
-      locs.push_back(FileLineColLoc::get(file_name, loc.line(), loc.col()));
+  auto it = stack_traces_.find(name_loc);
+  if (it == stack_traces_.end()) {
+    it = stack_traces_.find(debug_info_key);
+  }
+  if (it != stack_traces_.end()) {
+    std::shared_ptr<tensorflow::AbstractStackTrace> trace = it->second;
+    auto frames = trace->ToFrames();
+    locs.reserve(frames.size());
+    for (const auto &frame : frames) {
+      auto file_attr = b_.getStringAttr(frame.file_name);
+      locs.push_back(FileLineColLoc::get(file_attr, frame.line_number, 1));
     }
   }
 
@@ -476,34 +489,37 @@ Location GraphDefImporter::ConvertLocation(StringRef node_name,
   // Use the first location to generate a name location.
   Location node_name_loc = NameLoc::get(name_loc_id, locs.front());
   // Generate a stack trace using the remaining locations.
-  ArrayRef<Location> callsite_locs = llvm::makeArrayRef(locs).drop_front();
+  ArrayRef<Location> callsite_locs = llvm::ArrayRef(locs).drop_front();
   return callsite_locs.empty() ? node_name_loc
                                : CallSiteLoc::get(node_name_loc, callsite_locs);
 }
 
-StatusOr<Value> GraphDefImporter::ResolveDataResult(const ResultId &id,
-                                                    ResultInfo *info) {
+absl::StatusOr<Value> GraphDefImporter::ResolveDataResult(const ResultId &id,
+                                                          ResultInfo *info) {
   if (id.output.empty()) {
     if (id.index >= info->data.size()) {
-      return InvalidArgument("Result #", id.index, " of node '", id.node.str(),
-                             "' is out of bounds");
+      return absl::InvalidArgumentError(
+          absl::StrCat("Result #", id.index, " of node '", id.node.str(),
+                       "' is out of bounds"));
     }
     return info->data[id.index];
   }
 
   auto it = info->outputs.find({id.output.data(), id.output.size()});
   if (it == info->outputs.end()) {
-    return InvalidArgument("Node '", id.node.str(), "' has no output called '",
-                           id.output.str(), "'");
+    return absl::InvalidArgumentError(absl::StrCat("Node '", id.node.str(),
+                                                   "' has no output called '",
+                                                   id.output.str(), "'"));
   }
   if (id.index >= it->second.size()) {
-    return InvalidArgument("Result #", id.index, " of segment '", id.node.str(),
-                           ":", id.output.str(), "' is out of bounds");
+    return absl::InvalidArgumentError(
+        absl::StrCat("Result #", id.index, " of segment '", id.node.str(), ":",
+                     id.output.str(), "' is out of bounds"));
   }
   return it->second[id.index];
 }
 
-StatusOr<GraphDefImporter::Result> GraphDefImporter::GetResult(
+absl::StatusOr<GraphDefImporter::Result> GraphDefImporter::GetResult(
     ConversionState &s, StringPiece name) {
   TensorId tensor_id = tensorflow::ParseTensorName(name);
   ResultId id{tensor_id.index()};
@@ -538,9 +554,9 @@ Status GraphDefImporter::ConvertFunctionDef(
   const OpDef &signature = function.signature();
   // TODO(jeffniu): Does the name need to be mangled?
 
-  func_op.body().push_back(new Block);
-  Block *body = &func_op.body().front();
-  auto builder = OpBuilder::atBlockBegin(func_op.getBody());
+  func_op.getBody().push_back(new Block);
+  Block *body = &func_op.getBody().front();
+  auto builder = OpBuilder::atBlockBegin(func_op.SingleBlock::getBody());
 
   // Convert the attributes.
   NamedAttrList func_attrs;
@@ -551,7 +567,7 @@ Status GraphDefImporter::ConvertFunctionDef(
   SmallVector<Type> arg_types, res_types;
 
   // Convert the arguments and argument attributes.
-  for (auto &it : llvm::enumerate(signature.input_arg())) {
+  for (const auto &it : llvm::enumerate(signature.input_arg())) {
     Type dtype;
     TF_RETURN_IF_ERROR(ConvertDataType(it.value().type(), b_, &dtype));
     BlockArgument data =
@@ -578,10 +594,10 @@ Status GraphDefImporter::ConvertFunctionDef(
   // otherwise the ranges will be invalidated.
   ConversionState s(body, placeholder_state_);
   for (const auto &it : llvm::enumerate(signature.input_arg())) {
-    s.emplace(
-        it.value().name(),
-        new ResultInfo{/*resolved=*/true, body->getArgument(it.index() * 2 + 1),
-                       body->getArguments().slice(it.index() * 2, 1)});
+    s.emplace(it.value().name(),
+              absl::WrapUnique(new ResultInfo{
+                  /*resolved=*/true, body->getArgument(it.index() * 2 + 1),
+                  body->getArguments().slice(it.index() * 2, 1)}));
   }
   TF_RETURN_IF_ERROR(ConvertNodes(builder, s, function.node_def(), body));
 
@@ -599,14 +615,16 @@ Status GraphDefImporter::ConvertFunctionDef(
 
     auto ret_it = function.ret().find(def.name());
     if (ret_it == function.ret().end()) {
-      return InvalidArgument("Output '", def.name(),
-                             "' was not found in 'ret'");
+      return absl::InvalidArgumentError(
+          absl::StrCat("Output '", def.name(), "' was not found in 'ret'"));
     }
     TF_ASSIGN_OR_RETURN(Result result, GetResult(s, ret_it->second));
     if (result.info)
-      return InvalidArgument("Return '", ret_it->second, "' was not found");
+      return absl::InvalidArgumentError(
+          absl::StrCat("Return '", ret_it->second, "' was not found"));
     if (result.control)
-      return InvalidArgument("Unexpected control result: ", ret_it->second);
+      return absl::InvalidArgumentError(
+          absl::StrCat("Unexpected control result: ", ret_it->second));
     return_operands.push_back(result.data);
   }
 
@@ -614,29 +632,29 @@ Status GraphDefImporter::ConvertFunctionDef(
   for (const std::string &control_ret : signature.control_output()) {
     auto ret_it = function.control_ret().find(control_ret);
     if (ret_it == function.control_ret().end()) {
-      return InvalidArgument("Control output '", control_ret,
-                             "' was not found in 'control_ret'");
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Control output '", control_ret, "' was not found in 'control_ret'"));
     }
     std::unique_ptr<ResultInfo> &result = s[ret_it->second];
     if (!result || !result->resolved) {
-      return InvalidArgument("Control return ", ret_it->second,
-                             " was not found");
+      return absl::InvalidArgumentError(
+          absl::StrCat("Control return ", ret_it->second, " was not found"));
     }
     return_operands.push_back(result->control);
     control_ret_attrs.push_back(b_.getDictionaryAttr(NamedAttribute(
         dialect_->getTfgNameAttrIdentifier(), b_.getStringAttr(control_ret))));
   }
-  builder.create<ReturnOp>(unknown_loc_, return_operands,
-                           b_.getArrayAttr(control_ret_attrs));
+  ReturnOp::create(builder, unknown_loc_, return_operands,
+                   b_.getArrayAttr(control_ret_attrs));
 
   // Finalize the function attributes.
-  func_attrs.append(func_op.arg_attrsAttrName(), b_.getArrayAttr(arg_attrs));
-  func_attrs.append(func_op.res_attrsAttrName(), b_.getArrayAttr(res_attrs));
-  func_attrs.append(func_op.function_typeAttrName(),
+  func_attrs.append(func_op.getArgAttrsAttrName(), b_.getArrayAttr(arg_attrs));
+  func_attrs.append(func_op.getResAttrsAttrName(), b_.getArrayAttr(res_attrs));
+  func_attrs.append(func_op.getFunctionTypeAttrName(),
                     TypeAttr::get(b_.getFunctionType(arg_types, res_types)));
   func_op->setAttrs(func_attrs.getDictionary(ctx_));
 
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
 Status GraphDefImporter::ConvertNodes(
@@ -683,43 +701,46 @@ Status GraphDefImporter::ConvertNodes(
              << edge.second;
         },
         "\n");
-    return InvalidArgument(std::move(os.str()));
+    return absl::InvalidArgumentError(os.str());
   }
   // The placeholder has no uses and should not acquire any more uses. Safely
   // delete it from the IR.
   s.Finalize();
 
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
-StatusOr<unsigned> GraphDefImporter::ArgNumType(const NamedAttrList &attrs,
-                                                const OpDef::ArgDef &arg_def,
-                                                SmallVectorImpl<Type> &types) {
+absl::StatusOr<unsigned int> GraphDefImporter::ArgNumType(
+    const NamedAttrList &attrs, const OpDef::ArgDef &arg_def,
+    SmallVectorImpl<Type> &types) {
   // Check whether a type list attribute is specified.
   if (!arg_def.type_list_attr().empty()) {
-    if (auto v =
-            attrs.get(arg_def.type_list_attr()).dyn_cast_or_null<ArrayAttr>()) {
+    if (auto v = mlir::dyn_cast_or_null<ArrayAttr>(
+            attrs.get(arg_def.type_list_attr()))) {
       for (Attribute attr : v) {
-        if (auto dtype = attr.dyn_cast<TypeAttr>()) {
+        if (auto dtype = mlir::dyn_cast<TypeAttr>(attr)) {
           types.push_back(UnrankedTensorType::get(dtype.getValue()));
         } else {
-          return InvalidArgument("Expected '", arg_def.type_list_attr(),
-                                 "' to be a list of types");
+          return absl::InvalidArgumentError(
+              absl::StrCat("Expected '", arg_def.type_list_attr(),
+                           "' to be a list of types"));
         }
       }
       return v.size();
     }
-    return NotFound("Type attr not found: ", arg_def.type_list_attr());
+    return absl::NotFoundError(
+        absl::StrCat("Type attr not found: ", arg_def.type_list_attr()));
   }
 
   unsigned num = 1;
   // Check whether a number attribute is specified.
   if (!arg_def.number_attr().empty()) {
-    if (auto v =
-            attrs.get(arg_def.number_attr()).dyn_cast_or_null<IntegerAttr>()) {
+    if (auto v = mlir::dyn_cast_or_null<IntegerAttr>(
+            attrs.get(arg_def.number_attr()))) {
       num = v.getValue().getZExtValue();
     } else {
-      return NotFound("Type attr not found: ", arg_def.number_attr());
+      return absl::NotFoundError(
+          absl::StrCat("Type attr not found: ", arg_def.number_attr()));
     }
   }
 
@@ -728,13 +749,15 @@ StatusOr<unsigned> GraphDefImporter::ArgNumType(const NamedAttrList &attrs,
   if (arg_def.type() != DataType::DT_INVALID) {
     TF_RETURN_IF_ERROR(ConvertDataType(arg_def.type(), b_, &dtype));
   } else if (arg_def.type_attr().empty()) {
-    return InvalidArgument("Arg '", arg_def.name(),
-                           "' has invalid type and no type attribute");
+    return absl::InvalidArgumentError(absl::StrCat(
+        "Arg '", arg_def.name(), "' has invalid type and no type attribute"));
   } else {
-    if (auto v = attrs.get(arg_def.type_attr()).dyn_cast_or_null<TypeAttr>()) {
+    if (auto v =
+            mlir::dyn_cast_or_null<TypeAttr>(attrs.get(arg_def.type_attr()))) {
       dtype = v.getValue();
     } else {
-      return NotFound("Type attr not found: ", arg_def.type_attr());
+      return absl::NotFoundError(
+          absl::StrCat("Type attr not found: ", arg_def.type_attr()));
     }
   }
   types.append(num, UnrankedTensorType::get(dtype));
@@ -745,7 +768,8 @@ Status GraphDefImporter::ConvertNodeDef(OpBuilder &builder, ConversionState &s,
                                         const NodeDef &node) {
   VLOG(4) << "Importing: " << node.name();
   if (node.op().empty())
-    return InvalidArgument("Node ", node.name(), " has an empty op name");
+    return absl::InvalidArgumentError(
+        absl::StrCat("Node ", node.name(), " has an empty op name"));
 
   OperationState state(ConvertLocation(node), absl::StrCat("tfg.", node.op()));
 
@@ -758,7 +782,8 @@ Status GraphDefImporter::ConvertNodeDef(OpBuilder &builder, ConversionState &s,
   } else {
     auto it = function_op_defs_.find(node.op());
     if (it == function_op_defs_.end())
-      return InvalidArgument("Unable to find OpDef for ", node.op());
+      return absl::InvalidArgumentError(
+          absl::StrCat("Unable to find OpDef for ", node.op()));
     op_def = it->second;
   }
 
@@ -778,7 +803,7 @@ Status GraphDefImporter::ConvertNodeDef(OpBuilder &builder, ConversionState &s,
     TF_ASSIGN_OR_RETURN(tf_type::FullTypeAttr full_type,
                         ConvertAttribute(full_type_def, b_));
     state.addAttribute(dialect_->getFullTypeAttrIdentifier(), full_type);
-    return ::tensorflow::OkStatus();
+    return absl::OkStatus();
   };
   if (node.has_experimental_type()) {
     TF_RETURN_IF_ERROR(add_full_type(node.experimental_type()));
@@ -791,7 +816,8 @@ Status GraphDefImporter::ConvertNodeDef(OpBuilder &builder, ConversionState &s,
 
   for (auto &name_attr : node.attr()) {
     if (name_attr.first.empty())
-      return InvalidArgument("Node ", node.name(), " has an empty attr name");
+      return absl::InvalidArgumentError(
+          absl::StrCat("Node ", node.name(), " has an empty attr name"));
     TF_ASSIGN_OR_RETURN(Attribute attr,
                         ConvertAttributeValue(name_attr.second, b_));
     state.addAttribute(name_attr.first, attr);
@@ -810,6 +836,10 @@ Status GraphDefImporter::ConvertNodeDef(OpBuilder &builder, ConversionState &s,
   // Get the result types. Ops can have multiple named results. Track the
   // segment sizes.
   SmallVector<std::pair<unsigned, unsigned>> result_segments;
+
+  if (op_def->output_arg_size() < 0)
+    return absl::InvalidArgumentError(
+        absl::StrCat("Node ", node.name(), " output arg size < 0"));
   result_segments.reserve(op_def->output_arg_size());
   state.types.reserve(op_def->output_arg_size() + 1);
   for (const OpDef::ArgDef &def : op_def->output_arg()) {
@@ -886,7 +916,7 @@ Status GraphDefImporter::ConvertNodeDef(OpBuilder &builder, ConversionState &s,
   }
   info->backedges.clear();
 
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
 Status GraphDefImporter::ConvertDataTypesToUnrankedTensorTypes(
@@ -896,18 +926,18 @@ Status GraphDefImporter::ConvertDataTypesToUnrankedTensorTypes(
     TF_RETURN_IF_ERROR(ConvertDataType(tf_dtype, b_, &dtype));
     results.push_back(UnrankedTensorType::get(dtype));
   }
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
-StatusOr<OwningOpRef<ModuleOp>> ImportGraphDef(MLIRContext *context,
-                                               const GraphDebugInfo &debug_info,
-                                               const GraphDef &graph_def) {
+absl::StatusOr<OwningOpRef<ModuleOp>> ImportGraphDef(
+    MLIRContext *context, const GraphDebugInfo &debug_info,
+    const GraphDef &graph_def) {
   GraphDefImporter importer(context->getOrLoadDialect<TFGraphDialect>(),
                             *OpRegistry::Global(), debug_info);
   return importer.ConvertGraphDef(graph_def);
 }
 
-StatusOr<OwningOpRef<ModuleOp>> ImportGraphAndFunctionsToMlir(
+absl::StatusOr<OwningOpRef<ModuleOp>> ImportGraphAndFunctionsToMlir(
     MLIRContext *context, const GraphDebugInfo &debug_info, const Graph &graph,
     const FunctionLibraryDefinition &flib_def) {
   // TODO(b/231723721): This conversion path is slow because both the graph and

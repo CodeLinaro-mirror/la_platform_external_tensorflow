@@ -127,6 +127,7 @@ limitations under the License.
 #include <utility>
 
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "tensorflow/core/example/example.pb.h"
 #include "tensorflow/core/example/feature.pb.h"
 #include "tensorflow/core/platform/protobuf.h"
@@ -201,7 +202,7 @@ template <>
 struct is_string<std::string> : std::true_type {};
 
 template <>
-struct is_string<::tensorflow::StringPiece> : std::true_type {};
+struct is_string<absl::string_view> : std::true_type {};
 
 template <>
 struct is_string<tstring> : std::true_type {};
@@ -222,9 +223,15 @@ struct NoneSuch {};
 
 // True if the Feature map in a tf.Example supports heterogenous lookup.
 // See https://abseil.io/tips/144.
+// TODO(b/365531379): this cannot be replaced by a lambda because it exposes a
+// Clang bug when used in modules.
+struct CheckFindFunctor {
+  template <class Container>
+  auto operator()(Container&& c) -> decltype(c.find(NoneSuch{})) {}
+};
 inline constexpr bool kFeatureMapHasHeterogeneousLookup =
-    Requires<const decltype(Features::default_instance().feature())>(
-        [](auto&& c) -> decltype(c.find(NoneSuch{})) {});
+    Requires<decltype(Features::default_instance().feature())>(
+        CheckFindFunctor());
 
 // Converts an `absl::string_view` into a string-type compatible for use in the
 // protobuf library (e.g. as lookup keys in `proto2::Map` or as elements addable
@@ -263,21 +270,38 @@ template <typename T>
 struct TypeHasFeatures : std::false_type {};
 
 template <>
+struct TypeHasFeatures<SequenceExample> : std::true_type {};
+
+template <>
 struct TypeHasFeatures<Example> : std::true_type {};
 
 template <>
 struct TypeHasFeatures<Features> : std::true_type {};
 
 // A family of template functions to return mutable Features proto from a
-// container proto. Supported ProtoTypes: Example, Features.
+// container proto. Supported ProtoTypes: SequenceExample, Example, Features.
 template <typename ProtoType>
 typename std::enable_if<TypeHasFeatures<ProtoType>::value, Features*>::type
 GetFeatures(ProtoType* proto);
+
+template <>
+Features* GetFeatures<Features>(Features* proto);
+template <>
+Features* GetFeatures<Example>(Example* proto);
+template <>
+Features* GetFeatures<SequenceExample>(SequenceExample* proto);
 
 template <typename ProtoType>
 typename std::enable_if<TypeHasFeatures<ProtoType>::value,
                         const Features&>::type
 GetFeatures(const ProtoType& proto);
+
+template <>
+const Features& GetFeatures<Features>(const Features& proto);
+template <>
+const Features& GetFeatures<Example>(const Example& proto);
+template <>
+const Features& GetFeatures<SequenceExample>(const SequenceExample& proto);
 
 // Base declaration of a family of template functions to return a read only
 // repeated field of feature values.
@@ -285,8 +309,22 @@ template <typename FeatureType>
 const typename internal::RepeatedFieldTrait<FeatureType>::Type&
 GetFeatureValues(const Feature& feature);
 
+template <>
+const protobuf::RepeatedField<protobuf_int64>& GetFeatureValues<protobuf_int64>(
+    const Feature& feature);
+template <>
+const protobuf::RepeatedField<float>& GetFeatureValues<float>(
+    const Feature& feature);
+template <>
+const protobuf::RepeatedPtrField<std::string>& GetFeatureValues<tstring>(
+    const Feature& feature);
+template <>
+const protobuf::RepeatedPtrField<std::string>& GetFeatureValues<std::string>(
+    const Feature& feature);
+
 // Returns a read only repeated field corresponding to a feature with the
-// specified name and FeatureType. Supported ProtoTypes: Example, Features.
+// specified name and FeatureType. Supported ProtoTypes: SequenceExample,
+// Example, Features.
 template <typename FeatureType, typename ProtoType>
 const typename internal::RepeatedFieldTrait<FeatureType>::Type&
 GetFeatureValues(absl::string_view key, const ProtoType& proto) {
@@ -299,8 +337,21 @@ template <typename FeatureType>
 typename internal::RepeatedFieldTrait<FeatureType>::Type* GetFeatureValues(
     Feature* feature);
 
+template <>
+protobuf::RepeatedField<protobuf_int64>* GetFeatureValues<protobuf_int64>(
+    Feature* feature);
+template <>
+protobuf::RepeatedField<float>* GetFeatureValues<float>(Feature* feature);
+template <>
+protobuf::RepeatedPtrField<std::string>* GetFeatureValues<tstring>(
+    Feature* feature);
+template <>
+protobuf::RepeatedPtrField<std::string>* GetFeatureValues<std::string>(
+    Feature* feature);
+
 // Returns a mutable repeated field corresponding to a feature with the
-// specified name and FeatureType. Supported ProtoTypes: Example, Features.
+// specified name and FeatureType. Supported ProtoTypes: SequenceExample,
+// Example, Features.
 template <typename FeatureType, typename ProtoType>
 typename internal::RepeatedFieldTrait<FeatureType>::Type* GetFeatureValues(
     absl::string_view key, ProtoType* proto) {
@@ -311,14 +362,62 @@ typename internal::RepeatedFieldTrait<FeatureType>::Type* GetFeatureValues(
 
 // Returns a read-only Feature proto for the specified key, throws
 // std::out_of_range if the key is not found. Supported types for the proto:
-// Example, Features.
+// SequenceExample, Example, Features.
 template <typename ProtoType>
 const Feature& GetFeature(absl::string_view key, const ProtoType& proto) {
   return GetFeatures(proto).feature().at(internal::ProtoMapKey(key));
 }
 
+// Returns a read-only Feature proto for the specified key, returns nullptr
+// if the key is not found. Supported types for the proto: SequenceExample,
+// Example, Features.
+template <typename ProtoType>
+const Feature* MaybeGetFeature(absl::string_view key, const ProtoType& proto) {
+  const protobuf::Map<std::string, Feature>& feature_map =
+      GetFeatures(proto).feature();
+  auto it = feature_map.find(internal::ProtoMapKey(key));
+
+  if (it == feature_map.end()) {
+    return nullptr;
+  }
+
+  return &it->second;
+}
+
+// Base declaration of a family of template functions to return a read only
+// repeated field of feature values or nullptr.
+template <typename FeatureType>
+const typename internal::RepeatedFieldTrait<FeatureType>::Type*
+MaybeGetFeatureValues(const Feature& feature);
+
+template <>
+const protobuf::RepeatedField<protobuf_int64>*
+MaybeGetFeatureValues<protobuf_int64>(const Feature& feature);
+template <>
+const protobuf::RepeatedField<float>* MaybeGetFeatureValues<float>(
+    const Feature& feature);
+template <>
+const protobuf::RepeatedPtrField<std::string>* MaybeGetFeatureValues<tstring>(
+    const Feature& feature);
+template <>
+const protobuf::RepeatedPtrField<std::string>*
+MaybeGetFeatureValues<std::string>(const Feature& feature);
+
+// Returns a read only repeated field corresponding to a feature with the
+// specified name and FeatureType. Supported ProtoTypes: SequenceExample,
+// Example, Features.
+template <typename FeatureType, typename ProtoType>
+const typename internal::RepeatedFieldTrait<FeatureType>::Type*
+MaybeGetFeatureValues(absl::string_view key, const ProtoType& proto) {
+  const Feature* feature = MaybeGetFeature(key, proto);
+  if (feature == nullptr) {
+    return nullptr;
+  }
+  return &GetFeatureValues<FeatureType>(*feature);
+}
+
 // Returns a mutable Feature proto for the specified key, creates a new if
-// necessary. Supported types for the proto: Example, Features.
+// necessary. Supported types for the proto: SequenceExample, Example, Features.
 template <typename ProtoType>
 Feature* GetFeature(absl::string_view key, ProtoType* proto) {
   return &(*GetFeatures(proto)->mutable_feature())[internal::ProtoMapKey(key)];
@@ -339,7 +438,7 @@ void AppendFeatureValues(IteratorType first, IteratorType last,
   using FeatureType = typename internal::FeatureTrait<
       typename std::iterator_traits<IteratorType>::value_type>::Type;
   auto& values = *GetFeatureValues<FeatureType>(feature);
-  values.Reserve(std::distance(first, last));
+  values.Reserve(values.size() + std::distance(first, last));
   for (auto it = first; it != last; ++it) {
     *values.Add() = *it;
   }
@@ -350,7 +449,7 @@ void AppendFeatureValues(std::initializer_list<ValueType> container,
                          Feature* feature) {
   using FeatureType = typename internal::FeatureTrait<ValueType>::Type;
   auto& values = *GetFeatureValues<FeatureType>(feature);
-  values.Reserve(container.size());
+  values.Reserve(values.size() + container.size());
   for (auto& elt : container) {
     *values.Add() = std::move(elt);
   }
@@ -363,20 +462,20 @@ template <typename T, typename = void>
 struct HasSize : std::false_type {};
 
 template <typename T>
-struct HasSize<T, absl::void_t<decltype(std::declval<T>().size())>>
+struct HasSize<T, std::void_t<decltype(std::declval<T>().size())>>
     : std::true_type {};
 
-// Reserves the container's size, if a container.size() method exists.
+// Reserves additional size, if a container.size() method exists.
 template <typename ContainerType, typename RepeatedFieldType>
-auto ReserveIfSizeAvailable(const ContainerType& container,
-                            RepeatedFieldType& values) ->
+auto ReserveAdditionalIfSizeAvailable(const ContainerType& container,
+                                      RepeatedFieldType& values) ->
     typename std::enable_if_t<HasSize<ContainerType>::value, void> {
-  values.Reserve(container.size());
+  values.Reserve(values.size() + container.size());
 }
 
 template <typename ContainerType, typename RepeatedFieldType>
-auto ReserveIfSizeAvailable(const ContainerType& container,
-                            RepeatedFieldType& values) ->
+auto ReserveAdditionalIfSizeAvailable(const ContainerType& container,
+                                      RepeatedFieldType& values) ->
     typename std::enable_if_t<!HasSize<ContainerType>::value, void> {}
 
 }  // namespace internal
@@ -387,7 +486,7 @@ void AppendFeatureValues(const ContainerType& container, Feature* feature) {
   using FeatureType = typename internal::FeatureTrait<
       typename std::iterator_traits<IteratorType>::value_type>::Type;
   auto* values = GetFeatureValues<FeatureType>(feature);
-  internal::ReserveIfSizeAvailable(container, *values);
+  internal::ReserveAdditionalIfSizeAvailable(container, *values);
   // This is equivalent to std::copy into `values` with a
   // RepeatedFieldBackInserter, the difference is RFBI isn't compatible with
   // types that we want to convert (e.g. absl::string_view -> std::string).
@@ -398,6 +497,25 @@ void AppendFeatureValues(const ContainerType& container, Feature* feature) {
       *values->Add() = elt;
     }
   }
+}
+
+// Extends the feature by `ext` elements, with a default value and returns a
+// span of the new elements. Currently only the string type is not supported.
+// Note that unlike the inference of internal feature types in
+// `AppendFeatureValues`, the caller is responsible for passing the correct
+// FeatureType to prevent implicit conversion of `default_value`.
+template <typename FeatureType>
+absl::Span<FeatureType> ExtendAndGetSpan(tensorflow::Feature* feature, int ext,
+                                         FeatureType default_value) {
+  static_assert(!internal::is_string<FeatureType>::value,
+                "ExtendAndGetSpan does not support string types.");
+
+  auto* values = GetFeatureValues<FeatureType>(feature);
+  int old_size = values->size();
+
+  values->Resize(old_size + ext, default_value);
+
+  return absl::MakeSpan(values->mutable_data() + old_size, ext);
 }
 
 // Copies elements from the range, defined by [first, last) into the feature
@@ -428,6 +546,15 @@ void AppendFeatureValues(std::initializer_list<ValueType> container,
 // Clears the feature's repeated field (int64, float, or string).
 template <typename... FeatureType>
 void ClearFeatureValues(Feature* feature);
+
+template <>
+void ClearFeatureValues<protobuf_int64>(Feature* feature);
+template <>
+void ClearFeatureValues<float>(Feature* feature);
+template <>
+void ClearFeatureValues<std::string>(Feature* feature);
+template <>
+void ClearFeatureValues<tstring>(Feature* feature);
 
 // Clears the feature's repeated field (int64, float, or string). Copies
 // elements from the range, defined by [first, last) into the feature's repeated
@@ -495,12 +622,34 @@ void SetFeatureValues(std::initializer_list<ValueType> container,
 template <typename... FeatureType>
 bool HasFeature(absl::string_view key, const Features& features);
 
+template <>
+bool HasFeature<>(absl::string_view key, const Features& features);
+template <>
+bool HasFeature<protobuf_int64>(absl::string_view key,
+                                const Features& features);
+template <>
+bool HasFeature<float>(absl::string_view key, const Features& features);
+template <>
+bool HasFeature<std::string>(absl::string_view key, const Features& features);
+template <>
+bool HasFeature<tstring>(absl::string_view key, const Features& features);
+
 // Returns true if a feature with the specified key belongs to the Example.
 // Doesn't check feature type if used without FeatureType, otherwise the
 // specialized versions return false if the feature has a wrong type.
 template <typename... FeatureType>
 bool HasFeature(absl::string_view key, const Example& example) {
   return HasFeature<FeatureType...>(key, GetFeatures(example));
+}
+
+// Returns true if a feature with the specified key belongs to the
+// SequenceExample. Doesn't check feature type if used without FeatureType,
+// otherwise the specialized versions return false if the feature has a wrong
+// type.
+template <typename... FeatureType>
+bool HasFeature(absl::string_view key,
+                const SequenceExample& sequence_example) {
+  return HasFeature<FeatureType...>(key, GetFeatures(sequence_example));
 }
 
 // TODO(gorban): update all clients in a followup CL.
@@ -511,4 +660,5 @@ bool ExampleHasFeature(absl::string_view key, const Example& example) {
 }
 
 }  // namespace tensorflow
+
 #endif  // TENSORFLOW_CORE_EXAMPLE_FEATURE_UTIL_H_

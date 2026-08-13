@@ -16,20 +16,25 @@ limitations under the License.
 #ifndef TENSORFLOW_COMPILER_MLIR_LITE_QUANTIZATION_DEVICE_TARGET_H_
 #define TENSORFLOW_COMPILER_MLIR_LITE_QUANTIZATION_DEVICE_TARGET_H_
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
-#include "mlir/Dialect/Quant/QuantTypes.h"  // from @llvm-project
+#include "mlir/Dialect/Quant/IR/QuantTypes.h"  // from @llvm-project
 #include "mlir/IR/Attributes.h"  // from @llvm-project
 #include "mlir/IR/BuiltinTypes.h"  // from @llvm-project
 #include "mlir/IR/MLIRContext.h"  // from @llvm-project
+#include "mlir/IR/Operation.h"  // from @llvm-project
 #include "mlir/IR/Types.h"  // from @llvm-project
 #include "mlir/Support/LogicalResult.h"  // from @llvm-project
 #include "tensorflow/compiler/mlir/lite/quantization/ir/QuantOps.h"
@@ -73,12 +78,12 @@ class KernelSpecs {
   using Signature = llvm::SmallVector<quant::AnyQuantizedType, 4>;
 
   // Returns the kernel specification for the kernel signature.
-  Optional<KernelSpec> Find(const Signature& signature) const {
+  std::optional<KernelSpec> Find(const Signature& signature) const {
     auto spec_it = all_signatures_.find(signature);
     if (spec_it != all_signatures_.end()) {
       return spec_it->second;
     } else {
-      return llvm::None;
+      return std::nullopt;
     }
   }
 
@@ -134,7 +139,7 @@ class DeviceTarget {
   explicit DeviceTarget(MLIRContext* ctx);
 
   // Retrieves the kernel spec for the quant region op.
-  Optional<KernelSpec> GetKernelSpec(
+  std::optional<KernelSpec> GetKernelSpec(
       llvm::StringRef kernel, const KernelSpecs::Signature& signature) const;
 
   // Retrieves the scale decomposition function for the quant region op.
@@ -155,7 +160,7 @@ class DeviceTarget {
   // Adds the kernel spec with the scale constraint type for the kernel.
   LogicalResult RegisterKernel(llvm::StringRef kernel,
                                const KernelSpecs::Signature& signature,
-                               const ScaleConstraintType constraint);
+                               ScaleConstraintType constraint);
 
   // Adds the kernel with the name. Retrun an existing one if it has been
   // added before.

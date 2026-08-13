@@ -24,16 +24,19 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include "tensorflow/lite/core/shims/c/common.h"
-#include "tensorflow/lite/core/shims/cc/create_op_resolver.h"
-#include "tensorflow/lite/core/shims/cc/interpreter.h"
-#include "tensorflow/lite/core/shims/cc/interpreter_builder.h"
-#include "tensorflow/lite/core/shims/cc/model_builder.h"
-#include "tensorflow/lite/core/shims/cc/tools/verifier_internal.h"
+#include "tensorflow/lite/c/common.h"
+#include "tensorflow/lite/create_op_resolver.h"
+#include "tensorflow/lite/interpreter.h"
+#include "tensorflow/lite/interpreter_builder.h"
+#if !TFLITE_IN_GMSCORE && TFLITE_WITH_STABLE_ABI
+#include "tensorflow/lite/interpreter_options.h"
+#endif
+#include "tensorflow/lite/model_builder.h"
+#include "tensorflow/lite/tools/verifier_internal.h"
 #if TFLITE_DISABLE_SELECT_JAVA_APIS
-#include "tensorflow/lite/core/shims/c/experimental/acceleration/configuration/delegate_plugin.h"
-#include "tensorflow/lite/core/shims/c/experimental/acceleration/configuration/xnnpack_plugin.h"
-#include "tensorflow/lite/experimental/acceleration/configuration/configuration_generated.h"
+#include "tensorflow/lite/acceleration/configuration/c/delegate_plugin.h"
+#include "tensorflow/lite/acceleration/configuration/c/xnnpack_plugin.h"
+#include "tensorflow/lite/acceleration/configuration/configuration_generated.h"
 #else
 #include "tensorflow/lite/delegates/xnnpack/xnnpack_delegate.h"
 #endif
@@ -42,15 +45,15 @@ limitations under the License.
 #include "tensorflow/lite/minimal_logging.h"
 #include "tensorflow/lite/util.h"
 
+using tflite::FlatBufferModel;
+using tflite::Interpreter;
+using tflite::InterpreterBuilder;
 using tflite::OpResolver;
 using tflite::jni::AreDimsDifferent;
 using tflite::jni::BufferErrorReporter;
 using tflite::jni::CastLongToPointer;
 using tflite::jni::ConvertJIntArrayToVector;
 using tflite::jni::ThrowException;
-using tflite_shims::FlatBufferModel;
-using tflite_shims::Interpreter;
-using tflite_shims::InterpreterBuilder;
 
 namespace {
 
@@ -87,7 +90,7 @@ int getDataType(TfLiteType data_type) {
 
 // TODO(yichengfan): evaluate the benefit to use tflite verifier.
 bool VerifyModel(const void* buf, size_t length) {
-  return tflite_shims::internal::VerifyFlatBufferAndGetModel(buf, length);
+  return tflite::internal::VerifyFlatBufferAndGetModel(buf, length);
 }
 
 // Verifies whether the model is a flatbuffer file.
@@ -104,6 +107,15 @@ class JNIFlatBufferVerifier : public tflite::TfLiteVerifier {
   }
 };
 
+// Like JNIEnv's FindClass method, but converts the result to a
+// JNI global reference rather than returning a local reference.
+jclass FindClassAndMakeGlobalRef(JNIEnv* env, const char* class_name) {
+  jclass local_ref = env->FindClass(class_name);
+  jclass global_ref = static_cast<jclass>(env->NewGlobalRef(local_ref));
+  env->DeleteLocalRef(local_ref);
+  return global_ref;
+}
+
 }  // namespace
 
 extern "C" {
@@ -116,7 +128,8 @@ Java_org_tensorflow_lite_NativeInterpreterWrapper_getInputNames(JNIEnv* env,
 
   Interpreter* interpreter = convertLongToInterpreter(env, handle);
   if (interpreter == nullptr) return nullptr;
-  jclass string_class = env->FindClass("java/lang/String");
+  static jclass string_class =
+      FindClassAndMakeGlobalRef(env, "java/lang/String");
   if (string_class == nullptr) {
     if (!env->ExceptionCheck()) {
       ThrowException(env, tflite::jni::kUnsupportedOperationException,
@@ -185,13 +198,10 @@ Java_org_tensorflow_lite_NativeInterpreterWrapper_hasUnresolvedFlexOp(
 JNIEXPORT jobjectArray JNICALL
 Java_org_tensorflow_lite_NativeInterpreterWrapper_getSignatureKeys(
     JNIEnv* env, jclass clazz, jlong handle) {
-#if TFLITE_DISABLE_SELECT_JAVA_APIS
-  TFLITE_LOG(tflite::TFLITE_LOG_WARNING, "Not supported: getSignatureKeys");
-  return nullptr;
-#else
   Interpreter* interpreter = convertLongToInterpreter(env, handle);
   if (interpreter == nullptr) return nullptr;
-  jclass string_class = env->FindClass("java/lang/String");
+  static jclass string_class =
+      FindClassAndMakeGlobalRef(env, "java/lang/String");
   if (string_class == nullptr) {
     if (!env->ExceptionCheck()) {
       ThrowException(env, tflite::jni::kUnsupportedOperationException,
@@ -208,7 +218,6 @@ Java_org_tensorflow_lite_NativeInterpreterWrapper_getSignatureKeys(
                                env->NewStringUTF(signature_keys[i]->c_str()));
   }
   return keys;
-#endif  // TFLITE_DISABLE_SELECT_JAVA_APIS
 }
 
 JNIEXPORT jint JNICALL
@@ -275,7 +284,8 @@ Java_org_tensorflow_lite_NativeInterpreterWrapper_getOutputNames(JNIEnv* env,
 
   Interpreter* interpreter = convertLongToInterpreter(env, handle);
   if (interpreter == nullptr) return nullptr;
-  jclass string_class = env->FindClass("java/lang/String");
+  static jclass string_class =
+      FindClassAndMakeGlobalRef(env, "java/lang/String");
   if (string_class == nullptr) {
     if (!env->ExceptionCheck()) {
       ThrowException(env, tflite::jni::kUnsupportedOperationException,
@@ -393,10 +403,11 @@ Java_org_tensorflow_lite_NativeInterpreterWrapper_createModelWithBuffer(
 JNIEXPORT jlong JNICALL
 Java_org_tensorflow_lite_NativeInterpreterWrapper_createInterpreter(
     JNIEnv* env, jclass clazz, jlong model_handle, jlong error_handle,
-    jint num_threads, jboolean useXnnpack, jobject delegate_handle_list) {
+    jint num_threads, jboolean useXnnpack,
+    jboolean compress_quantization_zero_points, jobject delegate_handle_list) {
   if (!tflite::jni::CheckJniInitializedOrThrow(env)) return 0;
 
-  static jclass list_class = env->FindClass("java/util/List");
+  static jclass list_class = FindClassAndMakeGlobalRef(env, "java/util/List");
   if (list_class == nullptr) {
     if (!env->ExceptionCheck()) {
       ThrowException(env, tflite::jni::kUnsupportedOperationException,
@@ -422,7 +433,7 @@ Java_org_tensorflow_lite_NativeInterpreterWrapper_createInterpreter(
     }
     return 0;
   }
-  static jclass long_class = env->FindClass("java/lang/Long");
+  static jclass long_class = FindClassAndMakeGlobalRef(env, "java/lang/Long");
   if (long_class == nullptr) {
     if (!env->ExceptionCheck()) {
       ThrowException(env, tflite::jni::kUnsupportedOperationException,
@@ -451,9 +462,21 @@ Java_org_tensorflow_lite_NativeInterpreterWrapper_createInterpreter(
 
   std::unique_ptr<OpResolver> resolver =
       std::make_unique<tflite::jni::OpResolverLazyDelegateProxy>(
-          tflite_shims::CreateOpResolver(), useXnnpack != JNI_FALSE);
+          tflite::CreateOpResolver(), useXnnpack != JNI_FALSE);
 
+#if TFLITE_IN_GMSCORE || !TFLITE_WITH_STABLE_ABI
+  if (compress_quantization_zero_points != JNI_FALSE) {
+    TFLITE_LOG(tflite::TFLITE_LOG_WARNING,
+               "Not supported in internal service binding: "
+               "compress_quantization_zero_points=true");
+  }
   InterpreterBuilder interpreter_builder(*model, *resolver);
+#else
+  tflite::InterpreterOptions options;
+  options.SetCompressQuantizationZeroPoints(compress_quantization_zero_points !=
+                                            JNI_FALSE);
+  InterpreterBuilder interpreter_builder(*model, *resolver, &options);
+#endif
   interpreter_builder.SetNumThreads(static_cast<int>(num_threads));
 
   // Add delegate_list to interpreter_builder.

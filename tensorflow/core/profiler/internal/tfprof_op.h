@@ -40,7 +40,7 @@ namespace tfprof {
 class TFOp : public TFMultiShow {
  public:
   explicit TFOp() : TFMultiShow() {}
-  ~TFOp() override {}
+  ~TFOp() override = default;
 
   void AddNode(TFGraphNode* node) override;
 
@@ -50,8 +50,8 @@ class TFOp : public TFMultiShow {
   const ShowMultiNode* ShowInternal(const Options& opts,
                                     Timeline* timeline) override;
 
-  int64_t SearchRoot(const std::vector<OpNode*> nodes,
-                     const std::vector<string>& regexes);
+  int64_t SearchRoot(std::vector<OpNode*> nodes,
+                     const std::vector<std::string>& regexes);
 
   bool ShouldShowIfExtra(const ShowMultiNode* node, const Options& opts,
                          int depth) const override {
@@ -62,13 +62,14 @@ class TFOp : public TFMultiShow {
     return true;
   }
 
-  string FormatNode(OpNode* node, OpNode* root, const Options& opts) const;
-  string FormatMemoryNode(int64_t node_total_bytes, int64_t root_total_bytes,
-                          int64_t node_bytes) const;
+  std::string FormatNode(OpNode* node, OpNode* root, const Options& opts) const;
+  std::string FormatMemoryNode(int64_t node_total_bytes,
+                               int64_t root_total_bytes,
+                               int64_t node_bytes) const;
 
   std::unique_ptr<OpNode> root_;
-  std::map<string, std::unique_ptr<OpNode>> cnodes_map_;
-  std::map<string, std::unique_ptr<TFMultiGraphNode>> tfcnodes_map_;
+  std::map<std::string, std::unique_ptr<OpNode>> cnodes_map_;
+  std::map<std::string, std::unique_ptr<TFMultiGraphNode>> tfcnodes_map_;
 };
 
 }  // namespace tfprof

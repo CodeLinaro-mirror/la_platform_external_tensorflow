@@ -18,7 +18,9 @@ limitations under the License.
 #include <string>
 
 #include "llvm/Support/FormatVariadic.h"
+#include "mlir/Dialect/LLVMIR/LLVMAttrs.h"  // from @llvm-project
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"  // from @llvm-project
+#include "mlir/IR/MLIRContext.h"  // from @llvm-project
 
 namespace mlir {
 namespace kernel_gen {
@@ -33,7 +35,7 @@ FlatSymbolRefAttr GetOrInsertLLVMFunction(StringRef func_name, Type func_type,
   if (!tf_func) {
     OpBuilder::InsertionGuard guard(*b);
     b->setInsertionPointToStart(module.getBody());
-    tf_func = b->create<LLVMFuncOp>(b->getUnknownLoc(), func_name, func_type);
+    tf_func = LLVMFuncOp::create(*b, b->getUnknownLoc(), func_name, func_type);
   }
   return SymbolRefAttr::get(b->getContext(), func_name);
 }
@@ -49,13 +51,16 @@ Value CreateOrFindGlobalStringConstant(Location loc, StringRef global_name,
   Operation* global_constant = SymbolTable::lookupNearestSymbolFrom(
       module, b->getStringAttr(global_name));
   if (global_constant) {
-    Value global_ptr = b->create<LLVM::AddressOfOp>(
-        loc, cast<LLVM::GlobalOp>(global_constant));
+    auto global_op = cast<LLVM::GlobalOp>(global_constant);
+    StringRef symbol_name = global_op.getName();
+    Type symbol_type = global_op.getType();
+    Type ptr_type = LLVM::LLVMPointerType::get(b->getContext());
+    Value global_ptr =
+        LLVM::AddressOfOp::create(*b, loc, ptr_type, symbol_name);
     Value c0 =
-        b->create<LLVM::ConstantOp>(loc, b->getI64Type(), b->getIndexAttr(0));
-    return b->create<LLVM::GEPOp>(
-        loc, LLVM::LLVMPointerType::get(b->getIntegerType(8)), global_ptr,
-        ValueRange{c0, c0});
+        LLVM::ConstantOp::create(*b, loc, b->getI64Type(), b->getIndexAttr(0));
+    return LLVM::GEPOp::create(*b, loc, ptr_type, symbol_type, global_ptr,
+                               ValueRange{c0, c0});
   }
   return LLVM::createGlobalString(loc, *b, global_name, content,
                                   LLVM::Linkage::Internal);

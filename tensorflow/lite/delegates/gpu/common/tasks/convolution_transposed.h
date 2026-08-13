@@ -29,7 +29,6 @@ limitations under the License.
 #include "tensorflow/lite/delegates/gpu/common/task/buffer_desc.h"
 #include "tensorflow/lite/delegates/gpu/common/task/gpu_operation.h"
 #include "tensorflow/lite/delegates/gpu/common/task/tensor_desc.h"
-#include "tensorflow/lite/delegates/gpu/common/task/texture2d_desc.h"
 #include "tensorflow/lite/delegates/gpu/common/task/weights_conversion.h"
 #include "tensorflow/lite/delegates/gpu/common/task/weights_layout.h"
 #include "tensorflow/lite/delegates/gpu/common/tensor.h"
@@ -109,7 +108,7 @@ void ConvolutionTransposed::UploadWeights(
   if (weights_are_buffer) {
     BufferDescriptor desc;
     desc.element_type = weights_desc.type;
-    desc.element_size = 16;
+    desc.element_size = 4;
     desc.size = weights_data.size();
     desc.data = std::move(weights_data);
     args_.AddObject("weights",
@@ -140,7 +139,7 @@ void ConvolutionTransposed::UploadWeights(
   if (weights_are_buffer) {
     BufferDescriptor desc;
     desc.element_type = weights_desc.type;
-    desc.element_size = 16;
+    desc.element_size = 4;
     desc.size = weights_data.size();
     desc.data = std::move(weights_data);
     args_.AddObject("weights",

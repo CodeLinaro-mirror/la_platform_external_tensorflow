@@ -199,8 +199,7 @@ class TRTEngineResourceOpsTest
       }
       std::vector<PartialTensorShape> input_partial_shapes;
       TF_CHECK_OK(GetNetworkInputShapes(network.get(), &input_partial_shapes));
-      profile.InitProfiles(input_partial_shapes,
-                           ProfileStrategy::kImplicitBatchModeCompatible);
+      profile.InitProfiles(input_partial_shapes, ProfileStrategy::kOptimal);
       // Configure and build engine
       TF_CHECK_OK(profile.ConfigureBuilder(builder.get(), builder_config.get(),
                                            network.get()));
@@ -367,7 +366,7 @@ TEST_P(TRTEngineResourceOpsTest, Basic) {
           TensorShapeUtils::MakeShape(std::vector<int32>{6}, &shapes[0]));
       EXPECT_EQ(1, resource->profiles_.GetProfileNumber(shapes));
     } else {
-      // Check if shape values are restored corretly.
+      // Check if shape values are restored correctly.
       std::vector<TensorShape> shapes(2);
       // We create a shape vector that matches only profile 2.
       TF_CHECK_OK(

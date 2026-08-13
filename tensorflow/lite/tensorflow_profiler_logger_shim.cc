@@ -13,6 +13,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <cstddef>
+
 #include "tensorflow/lite/core/macros.h"
 #include "tensorflow/lite/tensorflow_profiler_logger.h"
 
@@ -72,5 +74,13 @@ TFLITE_ATTRIBUTE_WEAK void OnTfLiteArenaAlloc(int subgraph_index, int arena_id,
 TFLITE_ATTRIBUTE_WEAK void OnTfLiteArenaDealloc(int subgraph_index,
                                                 int arena_id,
                                                 size_t num_bytes) {}
+
+// No-op for the weak symbol. Overridden by a strong symbol in
+// tensorflow_profiler_logger.cc.
+TFLITE_ATTRIBUTE_WEAK void PauseHeapMonitoring(bool pause) {}
+
+// No-op for the weak symbol. Overridden by a strong symbol in
+// tensorflow_profiler_logger.cc.
+TFLITE_ATTRIBUTE_WEAK void OnTfLiteInterpreterEnd() {}
 
 }  // namespace tflite

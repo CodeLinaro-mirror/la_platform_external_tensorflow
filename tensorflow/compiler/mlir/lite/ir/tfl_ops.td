@@ -1,4 +1,4 @@
-/* Copyright 2019 The TensorFlow Authors. All Rights Reserved.
+/* Copyright 2023 The TensorFlow Authors. All Rights Reserved.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -19,36 +19,36 @@ limitations under the License.
 #ifndef TFL_OPS
 #define TFL_OPS
 
-include "mlir/IR/FunctionInterfaces.td"
 include "mlir/IR/OpBase.td"
 include "mlir/Interfaces/ControlFlowInterfaces.td"
+include "mlir/Interfaces/FunctionInterfaces.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
-include "mlir/Dialect/Quant/QuantOpsBase.td"
+include "mlir/Dialect/Quant/IR/QuantBase.td"
 include "mlir/Interfaces/LoopLikeInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 include "tensorflow/compiler/mlir/lite/ir/tfl_op_interfaces.td"
 include "tensorflow/compiler/mlir/lite/ir/tfl_op_enums.td"
-include "tensorflow/compiler/mlir/lite/quantization/quantization.td"
+include "tensorflow/compiler/mlir/lite/quantization/common/quantization_lib/quantization.td"
 include "tensorflow/compiler/mlir/tensorflow/ir/tf_op_base.td"
 
 //===----------------------------------------------------------------------===//
 // TFLite dialect string type - uses the TF string type as implementation
 //===----------------------------------------------------------------------===//
-def TFL_Str : Type<CPred<"$_self.isa<mlir::TF::StringType>()">,
+def TFL_Str : Type<CPred<"llvm::isa<mlir::TF::StringType>($_self)">,
                   "TFLite string type">,
              BuildableType<"getType<mlir::TF::StringType>()">;
 
 //===----------------------------------------------------------------------===//
 // TFLite dialect quint8 type - uses the TF quint8 type as implementation
 //===----------------------------------------------------------------------===//
-def TFL_Quint8 : Type<CPred<"$_self.isa<mlir::TF::Quint8Type>()">,
+def TFL_Quint8 : Type<CPred<"llvm::isa<mlir::TF::Quint8Type>($_self)">,
                     "TFLite quint8 type">,
               BuildableType<"getType<mlir::TF::Quint8Type>()">;
 
 //===----------------------------------------------------------------------===//
 // Type that represents control dependencies
 //===----------------------------------------------------------------------===//
-def TFL_Control: Type<CPred<"$_self.isa<ControlType>()">, "control">,
+def TFL_Control: Type<CPred<"llvm::isa<ControlType>($_self)">, "control">,
                  BuildableType<"$_builder.getType<ControlType>()">;
 
 
@@ -77,7 +77,7 @@ class TFL_OperandsHaveSameShapesOrBroadcastableShape<
   TFL_RuntimePredOpTrait<"operands do not have the same shape or "
       "broadcastable shapes within the rank " # max_bcast_rank,
     CPred<"TFL::VerifyOperandsHaveSameShapesOrBroadcastableShape("
-            "$_op, llvm::ArrayRef<unsigned>({" # !interleave(indices, ", ") #
+            "&$_op, llvm::ArrayRef<unsigned>({" # !interleave(indices, ", ") #
             "}), " # max_bcast_rank # ")">>;
 
 // These additional types/type constraints here are used to decouple the ops
@@ -112,6 +112,8 @@ class TFL_VariadicTensorOf<list<Type> allowedRuntimeTypes,
   Variadic<TensorOf<allowedOpTypes>>,
   TFL_RuntimeType<Variadic<TensorOf<allowedRuntimeTypes>>>;
 
+def TFL_I2 : I<2>;
+def TFL_I4 : I<4>;
 def TFL_Int32Or64 : SignlessIntOfWidths<[32, 64]>;
 
 def TFL_BoolTensor : TFL_TensorOf<[I1]>;
@@ -150,10 +152,10 @@ def TFL_StatefulTensor : TypeAlias<AnyTensor, "stateful tensor">;
 
 // Returns true of operand is none type.
 class TFL_OperandIsNoneType<int i> :
-  CPred<"$_op.getOperand(" # i # ").getType().isa<NoneType>()">;
+  CPred<"llvm::isa<NoneType>($_op.getOperand(" # i # ").getType())">;
 
 class TFL_OperandIsUnrankedPred<int n> :
-  CPred<"$_op.getOperand(" # n # ").getType().isa<UnrankedTensorType>()">;
+  CPred<"llvm::isa<UnrankedTensorType>($_op.getOperand(" # n # ").getType())">;
 
 // TODO: Some of these could be generalized and/or moved to more general
 // location.
@@ -161,52 +163,52 @@ class TFL_OperandIsUnrankedPred<int n> :
 class TFL_OperandHasRank<int n, int m> :
   PredOpTrait<"operand " # n # " is " # m # "-D",
     Or<[TFL_OperandIsUnrankedPred<n>,
-      CPred<"$_op.getOperand(" # n #
-      ").getType().cast<ShapedType>().getRank() == " # m>]>>;
+      CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n #
+      ").getType()).getRank() == " # m>]>>;
 
 // Returns true if the n-th operand is ranked and has rank dim.
 class TFL_OperandHasKnownRank<int n, int dim> : And<[
-  CPred<"$_op.getOperand(" # n # ").getType().isa<RankedTensorType>()">,
-  CPred<"$_op.getOperand(" # n # ").getType().cast<ShapedType>().getRank() == "
+  CPred<"llvm::isa<RankedTensorType>($_op.getOperand(" # n # ").getType())">,
+  CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n # ").getType()).getRank() == "
     # dim>]>;
 
 // True if operand n is ranked and has a rank > dim.
 class TFL_OperandIsRankedAndHasDimPred<int n, int dim> : And<[
-  CPred<"$_op.getOperand(" # n # ").getType().isa<RankedTensorType>()">,
-  CPred<"$_op.getOperand(" # n # ").getType().cast<ShapedType>().getRank() > "
+  CPred<"llvm::isa<RankedTensorType>($_op.getOperand(" # n # ").getType())">,
+  CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n # ").getType()).getRank() > "
   # dim>]>;
 
 // Returns true if the n-th operand is ranked and has a dimension length = size
 // at the rank dim.
 class TFL_OperandDimEquals<int n, int dim, int size> : And<[
   TFL_OperandIsRankedAndHasDimPred<n, dim>,
-  CPred<"$_op.getOperand(" # n # ").getType().cast<ShapedType>()"
+  CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n # ").getType())"
       ".getShape()[" # dim # " ] == " # size>]>;
 
 // Returns true if the n-th operand is ranked and has a dimension length <=
 // size at the rank dim.
 class TFL_OperandDimIsAtMost<int n, int dim, int size> : And<[
   TFL_OperandIsRankedAndHasDimPred<n, dim>,
-  CPred<"$_op.getOperand(" # n # ").getType().cast<ShapedType>()"
+  CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n # ").getType())"
       ".getShape()[" # dim # " ] <= " # size>]>;
 
 // Returns true if the n-th operand has unknown rank or at least rank m.
 class TFL_OperandHasAtleastRank<int n, int m> :
   PredOpTrait<"operand " # n # " is " # m # "-D",
-    Or<[CPred<"$_op.getOperand(" # n # ").getType().isa<UnrankedTensorType>()">,
-      CPred<"$_op.getOperand(" # n #
-        ").getType().cast<ShapedType>().getRank() >= " # m>]>>;
+    Or<[CPred<"llvm::isa<UnrankedTensorType>($_op.getOperand(" # n # ").getType())">,
+      CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n #
+        ").getType()).getRank() >= " # m>]>>;
 
 class TFL_OperandRankEquals1DimOfOperand<int x, int y> :
   PredOpTrait<"operand " # x # "'s rank equals operand " # y # "'s size",
     Or<[TFL_OperandIsUnrankedPred<x>,
         TFL_OperandIsUnrankedPred<y>,
-        CPred<"!$_op.getOperand(" # y #
-          ").getType().cast<ShapedType>().hasStaticShape()">,
-        CPred<"$_op.getOperand(" # x #
-          ").getType().cast<ShapedType>().getRank() == "
-          "$_op.getOperand(" # y #
-          ").getType().cast<ShapedType>().getShape()[0]">]>>;
+        CPred<"!llvm::cast<ShapedType>($_op.getOperand(" # y #
+          ").getType()).hasStaticShape()">,
+        CPred<"llvm::cast<ShapedType>($_op.getOperand(" # x #
+          ").getType()).getRank() == "
+          "llvm::cast<ShapedType>($_op.getOperand(" # y #
+          ").getType()).getShape()[0]">]>>;
 
 class TFL_Operand0DOr1ElementTensor<int x> :
   PredOpTrait<"operand #" # x # " is an 0-d tensor or 1-d tensor w/ 1 element",
@@ -218,14 +220,14 @@ class TFL_Operand0DOr1ElementTensor<int x> :
 class TFL_OperandsHaveSameDims<int x, int y, int i, int j> :
     Or<[TFL_OperandIsUnrankedPred<x>,
         TFL_OperandIsUnrankedPred<y>,
-        CPred<"!$_op.getOperand(" # x #
-          ").getType().cast<ShapedType>().hasStaticShape()">,
-        CPred<"!$_op.getOperand(" # y #
-          ").getType().cast<ShapedType>().hasStaticShape()">,
-        CPred<"$_op.getOperand(" # x #
-          ").getType().cast<ShapedType>().getShape()[" # i # "] == "
-          "$_op.getOperand(" # y #
-          ").getType().cast<ShapedType>().getShape()[" # j # "]">]>;
+        CPred<"!llvm::cast<ShapedType>($_op.getOperand(" # x #
+          ").getType()).hasStaticShape()">,
+        CPred<"!llvm::cast<ShapedType>($_op.getOperand(" # y #
+          ").getType()).hasStaticShape()">,
+        CPred<"llvm::cast<ShapedType>($_op.getOperand(" # x #
+          ").getType()).getShape()[" # i # "] == "
+          "llvm::cast<ShapedType>($_op.getOperand(" # y #
+          ").getType()).getShape()[" # j # "]">]>;
 
 class TFL_OperandsHaveSameDimsTrait<int x, int y, int i, int j> :
   PredOpTrait<"dim " # i # " of operand " # x # " equals to dim " # j #
@@ -237,14 +239,14 @@ class TFL_OperandsHaveSameDimsTrait<int x, int y, int i, int j> :
 class TFL_NumElementsEqualsDim<int x, int y, int j> :
   Or<[TFL_OperandIsUnrankedPred<x>,
       TFL_OperandIsUnrankedPred<y>,
-      CPred<"!$_op.getOperand(" # x #
-        ").getType().cast<ShapedType>().hasStaticShape()">,
-      CPred<"!$_op.getOperand(" # y #
-        ").getType().cast<ShapedType>().hasStaticShape()">,
-      CPred<"$_op.getOperand(" # x #
-        ").getType().cast<ShapedType>().getNumElements() == "
-        "$_op.getOperand(" # y #
-        ").getType().cast<ShapedType>().getShape()[" # j # "]">]>;
+      CPred<"!llvm::cast<ShapedType>($_op.getOperand(" # x #
+        ").getType()).hasStaticShape()">,
+      CPred<"!llvm::cast<ShapedType>($_op.getOperand(" # y #
+        ").getType()).hasStaticShape()">,
+      CPred<"llvm::cast<ShapedType>($_op.getOperand(" # x #
+        ").getType()).getNumElements() == "
+        "llvm::cast<ShapedType>($_op.getOperand(" # y #
+        ").getType()).getShape()[" # j # "]">]>;
 
 class TFL_NumElementsEqualsDimTrait<int x, int y, int j> :
   PredOpTrait<"operand " # x # " has num of elements equals to dim " # j #
@@ -254,10 +256,10 @@ class TFL_NumElementsEqualsDimTrait<int x, int y, int j> :
 // Return true if number of elements of x-th operand equals to n.
 class TFL_NumElements<int x, int n> :
   Or<[TFL_OperandIsUnrankedPred<x>,
-      CPred<"!$_op.getOperand(" # x #
-        ").getType().cast<ShapedType>().hasStaticShape()">,
-      CPred<"$_op.getOperand(" # x #
-        ").getType().cast<ShapedType>().getNumElements() == " # n>]>;
+      CPred<"!llvm::cast<ShapedType>($_op.getOperand(" # x #
+        ").getType()).hasStaticShape()">,
+      CPred<"llvm::cast<ShapedType>($_op.getOperand(" # x #
+        ").getType()).getNumElements() == " # n>]>;
 
 class TFL_NumElementsTrait<int x, int n> :
   PredOpTrait<"operand " # x # " has num of elements equals to  " # n,
@@ -267,16 +269,16 @@ class TFL_NumElementsTrait<int x, int n> :
 // when used as element types.
 class TFL_TFTypesWithSameBits<int i, int j, int num> :
   And<[
-    Or<[CPred<"getElementTypeOrSelf($_op.getResult(" # i # ")).isa<mlir::TF::Quint" # num # "Type>()">,
+    Or<[CPred<"llvm::isa<mlir::TF::Quint" # num # "Type>(getElementTypeOrSelf($_op.getResult(" # i # ")))">,
         CPred<"getElementTypeOrSelf($_op.getResult(" # i # ")).isUnsignedInteger(" # num # ")">]>,
-    Or<[CPred<"getElementTypeOrSelf($_op.getOperand(" # j # ")).isa<mlir::TF::Quint" # num # "Type>()">,
+    Or<[CPred<"llvm::isa<mlir::TF::Quint" # num # "Type>(getElementTypeOrSelf($_op.getOperand(" # j # ")))">,
         CPred<"getElementTypeOrSelf($_op.getOperand(" # j # ")).isUnsignedInteger(" # num # ")">]>]>;
 
 class TFL_TFOperandTypesWithSameBits<int i, int j, int num> :
   And<[
-    Or<[CPred<"getElementTypeOrSelf($_op.getOperand(" # i # ")).isa<mlir::TF::Quint" # num # "Type>()">,
+    Or<[CPred<"llvm::isa<mlir::TF::Quint" # num # "Type>(getElementTypeOrSelf($_op.getOperand(" # i # ")))">,
         CPred<"getElementTypeOrSelf($_op.getOperand(" # i # ")).isUnsignedInteger(" # num # ")">]>,
-    Or<[CPred<"getElementTypeOrSelf($_op.getOperand(" # j # ")).isa<mlir::TF::Quint" # num # "Type>()">,
+    Or<[CPred<"llvm::isa<mlir::TF::Quint" # num # "Type>(getElementTypeOrSelf($_op.getOperand(" # j # ")))">,
         CPred<"getElementTypeOrSelf($_op.getOperand(" # j # ")).isUnsignedInteger(" # num # ")">]>]>;
 
 class TFL_OperandIsNoneOrHasRank<int n, int m> :
@@ -284,72 +286,90 @@ class TFL_OperandIsNoneOrHasRank<int n, int m> :
     Or<[
       TFL_OperandIsNoneType<n>,
       TFL_OperandIsUnrankedPred<n>,
-      CPred<"$_op.getOperand(" # n #
-      ").getType().cast<ShapedType>().getRank() == " # m>]>>;
+      CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n #
+      ").getType()).getRank() == " # m>]>>;
 
 class TFL_OperandIsNoneOrHasRankAtMost<int n, int m> :
   PredOpTrait<"operand " # n # " is at most " # m # "-D",
     Or<[
       TFL_OperandIsNoneType<n>,
       TFL_OperandIsUnrankedPred<n>,
-      CPred<"$_op.getOperand(" # n #
-      ").getType().cast<ShapedType>().getRank() <= " # m>]>>;
+      CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n #
+      ").getType()).getRank() <= " # m>]>>;
 
 class TFL_OperandHasRankAtMostPred<int n, int m> :
   Or<[TFL_OperandIsUnrankedPred<n>,
-    CPred<"$_op.getOperand(" # n #
-    ").getType().cast<ShapedType>().getRank() <= " # m>]>;
+    CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n #
+    ").getType()).getRank() <= " # m>]>;
 
 class TFL_OperandHasRankAtMost<int n, int m> :
   PredOpTrait<"operand " # n # " is at most " # m # "-D",
     TFL_OperandHasRankAtMostPred<n, m>>;
 
+// Not all dimentions in the tensor will contribute to the data move in a
+// TransposeOp. Effective rank is the number of dimentions != 1
+class TFL_TransposeOperandHasEffectiveRankAtMost<int n, int m> :
+  PredOpTrait<"operand " # n # " is at most " # m # "-D",
+    Or<[TFL_OperandIsUnrankedPred<n>,
+      CPred<"llvm::cast<DenseElementsAttr>(GetSqueezedShape($_op.getOperand(" # n #
+      "))).size() <= " # m>]>>;
+
 class TFL_OperandHasRankAtLeast<int n, int m> :
   PredOpTrait<"operand " # n # " is at least " # m # "-D",
     Or<[TFL_OperandIsUnrankedPred<n>,
-      CPred<"$_op.getOperand(" # n #
-      ").getType().cast<ShapedType>().getRank() >= " # m>]>>;
+      CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n #
+      ").getType()).getRank() >= " # m>]>>;
 
 class TFL_OperandHasRankRange<int n, int x, int y> :
   PredOpTrait<"operand " # n # " has rank range [" # x # ", " # y # "]",
     Or<[TFL_OperandIsUnrankedPred<n>,
-      CPred<"$_op.getOperand(" # n # ").getType().cast<ShapedType>().getRank() "
-      ">= " # x # " && $_op.getOperand(" # n # ").getType().cast<ShapedType>()."
+      CPred<"llvm::cast<ShapedType>($_op.getOperand(" # n # ").getType()).getRank() "
+      ">= " # x # " && llvm::cast<ShapedType>($_op.getOperand(" # n # ").getType())."
       "getRank() <= " # y>]>>;
 
 def TFL_FloatNonNegative : AttrConstraint<
-    CPred<"$_self.isa<FloatAttr>() && "
-            "!$_self.cast<FloatAttr>().getValue().isNegative()">,
+    CPred<"llvm::isa<FloatAttr>($_self) && "
+            "!llvm::cast<FloatAttr>($_self).getValue().isNegative()">,
     "whose value is non-negative">;
 
 def TFL_BoolTrue : AttrConstraint<
-    CPred<"$_self.isa<BoolAttr>() && $_self.cast<BoolAttr>().getValue()">,
+    CPred<"llvm::isa<BoolAttr>($_self) && llvm::cast<BoolAttr>($_self).getValue()">,
     "whose value is true">;
 
 def TFL_BoolFalse : AttrConstraint<
-    CPred<"$_self.isa<BoolAttr>() && !$_self.cast<BoolAttr>().getValue()">,
+    CPred<"llvm::isa<BoolAttr>($_self) && !llvm::cast<BoolAttr>($_self).getValue()">,
     "whose value is false">;
 
 class TFL_StringEqualsTo<string value> : AttrConstraint<
-    CPred<"$_self.cast<StringAttr>().getValue() == \"" # value # "\"">,
+    CPred<"llvm::cast<StringAttr>($_self).getValue() == \"" # value # "\"">,
     "whose value equals to '" # value # "'">;
 
 // Ensures the array attribute's size is within the given maximum size.
 class TFL_ArrayMaxCount<int n> : AttrConstraint<
-    CPred<"$_self.isa<ArrayAttr>() && $_self.cast<ArrayAttr>().size() <= " # n>,
+    CPred<"llvm::isa<ArrayAttr>($_self) && llvm::cast<ArrayAttr>($_self).size() <= " # n>,
     "whose size is at most " # n>;
 
 // Ensures the given integer attribute has the given value.
 class TFL_IntEqualsTo<int n> : AttrConstraint<
-    CPred<"$_self.isa<IntegerAttr>() && "
-            "$_self.cast<IntegerAttr>().getInt() == " # n>,
+    CPred<"llvm::isa<IntegerAttr>($_self) && "
+            "llvm::cast<IntegerAttr>($_self).getInt() == " # n>,
     "whose value is " # n>;
 
 // Ensures the given LSTMKernelType attribute has the given value.
 class TFL_LSTMKernelTypeEqualsTo<string value> : AttrConstraint<
-    CPred<"$_self.isa<LSTMKernelTypeAttr>() && "
-            "$_self.cast<LSTMKernelTypeAttr>().getValue() == " # value>,
+    CPred<"llvm::isa<LSTMKernelTypeAttr>($_self) && "
+            "llvm::cast<LSTMKernelTypeAttr>($_self).getValue() == " # value>,
     "whose value is " # value>;
+
+// Helper to allow 4-bit integer types compatibility (i4, ui4, si4, quantized 4-bit).
+class TFL_4BitIntTypesAreCompatible<int i, int j> : And<[
+    Or<[CPred<"getElementTypeOrSelf($_op.getResult(" # i # ")).isInteger(4)">,
+        CPred<"llvm::isa<quant::QuantizedType>(getElementTypeOrSelf($_op.getResult(" # i # "))) && "
+              "llvm::cast<quant::QuantizedType>(getElementTypeOrSelf($_op.getResult(" # i # "))).getStorageTypeIntegralWidth() == 4">]>,
+    Or<[CPred<"getElementTypeOrSelf($_op.getOperand(" # j # ")).isInteger(4)">,
+        CPred<"llvm::isa<quant::QuantizedType>(getElementTypeOrSelf($_op.getOperand(" # j # "))) && "
+              "llvm::cast<quant::QuantizedType>(getElementTypeOrSelf($_op.getOperand(" # j # "))).getStorageTypeIntegralWidth() == 4">]>
+]>;
 
 // This is a quantization-aware version of TCresVTEtIsSameAsOp
 class TFL_TCresVTEtIsSameAsOp<int i, int j> : And<[
@@ -357,6 +377,7 @@ class TFL_TCresVTEtIsSameAsOp<int i, int j> : And<[
   Or<[
     TCresVTEtIsSameAsOpBase<i, j>,
     TFL_TFTypesWithSameBits<i, j, 8>,
+    TFL_4BitIntTypesAreCompatible<i, j>,
     And<[
       SubstLeaves<"$_self", "getElementTypeOrSelf($_op.getOperand(" # j # "))",
         quant_QuantizedType.predicate>,
@@ -384,20 +405,21 @@ class TFL_TCopVTEtAreSameAt<int i, int j, int num=8> : Or<[
 //===----------------------------------------------------------------------===//
 // TFL op common constraints.
 //===----------------------------------------------------------------------===//
+def OperandsSameElementTypeConstraintBasePred :
+  Or<[TCopVTEtIsSameAs<0, 1>,
+    // Two operands' values are both quantized and their type have the same
+    // underlying storage type.
+    And<[
+      SubstLeaves<"$_self", "getElementTypeOrSelf($_op.getOperand(0))",
+        quant_QuantizedType.predicate>,
+      CPred<"quant::QuantizedType::castToStorageType("
+                "getElementTypeOrSelf($_op.getOperand(0))) == "
+            "quant::QuantizedType::castToStorageType("
+                "getElementTypeOrSelf($_op.getOperand(1)))">]>]>;
 
 class OperandsSameElementTypeConstraintBase<string op> :
   PredOpTrait<op # " operands have same element type",
-    Or<[
-      TCopVTEtIsSameAs<0, 1>,
-      // Two operands' values are both quantized and their type have the same
-      // underlying storage type.
-      And<[
-        SubstLeaves<"$_self", "getElementTypeOrSelf($_op.getOperand(0))",
-          quant_QuantizedType.predicate>,
-        CPred<"quant::QuantizedType::castToStorageType("
-                  "getElementTypeOrSelf($_op.getOperand(0))) == "
-              "quant::QuantizedType::castToStorageType("
-                  "getElementTypeOrSelf($_op.getOperand(1)))">]>]>>;
+    OperandsSameElementTypeConstraintBasePred>;
 
 // This is a constraint for most of the binary ops, e.g., add, mul, div, etc.
 // Binary ops lhs & rhs should have the same value type, and is capable to
@@ -460,6 +482,8 @@ class TFL_Op<string mnemonic, list<Trait> traits = []> :
 
   // Whether the TFLite operator has options in the schema representation.
   bit hasOptions = 0b0;
+  // Whether the TFLite operator has options2 in the schema representation.
+  bit hasOptions2 = 0b0;
 
   // Use to specify a custom options type for TFLite operators where
   // the option's name does not match the TFLite operator's name.
@@ -470,7 +494,7 @@ class TFL_Op<string mnemonic, list<Trait> traits = []> :
 
 class TFL_ConvOp<string mnemonic, string opSummary, int index,
                  list<Trait> additional_traits = []> :
-    TFL_Op<mnemonic,[NoSideEffect,
+    TFL_Op<mnemonic,[Pure,
                      AccumulatorUniformScale<2, 0, 1>,
                      AffineQuantizedOpInterface,
                      AffineOpCoefficient<index, 1>,
@@ -487,18 +511,6 @@ class TFL_ConvOp<string mnemonic, string opSummary, int index,
       `inputs[2]`: optional: the bias tensor
   }];
 
-  let arguments = (
-    ins TFL_TensorOf<[F32, QI8, QUI8, QI16]>:$input,
-    TFL_TensorOf<[F32, QI8, QUI8]>:$filter,
-    TFL_1DTensorOfOrNone<[F32, I32, I64]>:$bias,
-    I32Attr:$dilation_h_factor,
-    I32Attr:$dilation_w_factor,
-    TFL_AFAttr:$fused_activation_function,
-    TFL_PaddingAttr:$padding,
-    I32Attr:$stride_h,
-    I32Attr:$stride_w
-  );
-
   let results = (outs TFL_TensorOf<[F32, QI8, QUI8, QI16]>:$output);
 
   let hasOptions = 0b1;
@@ -509,7 +521,7 @@ class TFL_ConvOp<string mnemonic, string opSummary, int index,
 // TFL op definitions.
 //===----------------------------------------------------------------------===//
 def TFL_AbsOp : TFL_Op<"abs", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultShape]> {
   let summary = "Absolute value operator";
@@ -520,18 +532,48 @@ value of each element in `x`. For example, if x is an input element and y is
 an output element, this operation computes \\(y = |x|\\).
   }];
 
-  let arguments = (ins TFL_TensorOf<[I16, F32, QI8, QI16]>:$x);
+  let arguments = (ins TFL_TensorOf<[I16, I32, F32, QI8, QI16]>:$x);
 
-  let results = (outs TFL_TensorOf<[I16, F32, QI8, QI16]>:$y);
+  let results = (outs TFL_TensorOf<[I16, I32, F32, QI8, QI16]>:$y);
 
   let hasFolder = 1;
+
+  // This builder doesn't work with quantized type, so it can only be used by
+  // non-quantization tablegen patterns.
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(input.getType());
+    }]>
+  ];
+}
+
+def TFL_DilateOp : TFL_Op<"dilate", [
+    PredOpTrait<"output and input must have same element type",
+      TFL_TCresVTEtIsSameAsOp<0, 0>>,
+    PredOpTrait<"output and padding value must have same element type",
+      TCresVTEtIsSameAsOpBase<0, 2>>,
+    Pure]> {
+  let summary = "Dilation operator";
+
+  let description = "Extends a tensor by adding new elements between the existing ones.";
+
+  let arguments = (ins
+     TFL_TensorOf<[I8, I16, I32, I64, UI8, UI16, UI32, UI64, F32, F64]>:$input,
+     TFL_TensorOf<[I32]>:$dilations,
+     TFL_0DTensorOf<[I8, I16, I32, I64, UI8, UI16, UI32, UI64, F32, F64]>:$padding_value
+  );
+
+  let results = (outs TFL_TensorOf<[I8, I16, I32, I64, UI8, UI16, UI32, UI64, F32, F64]>:$output);
 }
 
 def TFL_AddOp : TFL_Op<"add", [
-    TFL_RuntimePredOpTrait<"Operands do not have valid shapes",
-      CPred<"TFL::VerifyAddOpShapeConstraints(llvm::cast<AddOp>($_op))">>,
+    TFL_RuntimePredOpTrait<"Operands should have valid shapes and element type needs to match",
+      And<[CPred<"TFL::VerifyAddOpShapeConstraints(llvm::cast<AddOp>($_op))">,
+           OperandsSameElementTypeConstraintBasePred]>>,
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
     Commutative,
     QuantizableResult,
     DeclareOpInterfaceMethods<TFL_ArithmeticCount>]> {
@@ -542,11 +584,12 @@ def TFL_AddOp : TFL_Op<"add", [
   }];
 
   let arguments = (
-    ins TFL_TensorOf<[F32, I32, I64, QI8, QUI8, QI16]>:$lhs,
-    TFL_TensorOf<[F32, I32, I64, QI8, QUI8, QI16]>:$rhs,
+    ins TFL_TensorOf<[F32, I16, I32, I64, QI8, QUI8, QI16]>:$lhs,
+    TFL_TensorOf<[F32, I16, I32, I64, QI8, QUI8, QI16]>:$rhs,
     TFL_AFAttr:$fused_activation_function);
 
-  let results = (outs TFL_TensorOf<[F32, I32, I64, QI8, QUI8, QI16]>:$output);
+  let results = (outs
+    TFL_TensorOf<[F32, I16, I32, I64, QI8, QUI8, QI16]>:$output);
 
   let hasFolder = 1;
 
@@ -568,7 +611,7 @@ def TFL_AddOp : TFL_Op<"add", [
 
 def TFL_AddNOp : TFL_Op<"add_n", [
     Commutative,
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultsScale,
     DeclareOpInterfaceMethods<TFL_ArithmeticCount>]> {
   let summary = "add_n operator";
@@ -586,7 +629,7 @@ def TFL_AddNOp : TFL_Op<"add_n", [
   );
 }
 
-def TFL_ReduceAnyOp : TFL_Op<"reduce_any", [NoSideEffect]> {
+def TFL_ReduceAnyOp : TFL_Op<"reduce_any", [Pure]> {
   let summary = [{
 Computes the "logical or" of elements across dimensions of a tensor.
   }];
@@ -602,7 +645,7 @@ retained with length 1.
     TFL_BoolTensor:$input,
     TFL_I32Tensor:$reduction_indices,
 
-    DefaultValuedAttr<BoolAttr, "false">:$keep_dims
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$keep_dims
   );
 
   let results = (outs
@@ -613,7 +656,7 @@ retained with length 1.
   let customOption = "ReducerOptions";
 }
 
-def TFL_ReduceAllOp : TFL_Op<"reduce_all", [NoSideEffect]> {
+def TFL_ReduceAllOp : TFL_Op<"reduce_all", [Pure]> {
   let summary = [{
 Computes the "logical and" of elements across dimensions of a tensor.
   }];
@@ -629,7 +672,7 @@ retained with length 1.
     TFL_BoolTensor:$input,
     TFL_I32Tensor:$reduction_indices,
 
-    DefaultValuedAttr<BoolAttr, "false">:$keep_dims
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$keep_dims
   );
 
   let results = (outs
@@ -641,7 +684,7 @@ retained with length 1.
 }
 
 def TFL_TransposeConvOp: TFL_Op<"transpose_conv", [
-    NoSideEffect,
+    Pure,
     TFL_OperandHasRank<0, 1>,
     TFL_OperandHasRank<1, 4>,
     TFL_OperandHasRank<2, 4>,
@@ -652,7 +695,8 @@ def TFL_TransposeConvOp: TFL_Op<"transpose_conv", [
     QuantizableResult,
     TFL_SparseOp,
     DeclareOpInterfaceMethods<TFL_ArithmeticCount>,
-    DynamicRangeQuantizedOpInterface]> {
+    DynamicRangeQuantizedOpInterface,
+    RequiresQuantizedBiasInterface]> {
   let summary = "Transpose convolution operator";
 
   let description = [{
@@ -666,7 +710,8 @@ def TFL_TransposeConvOp: TFL_Op<"transpose_conv", [
     TFL_TensorOfOrNone<[F32, QI32, I64]>:$bias,
     TFL_PaddingAttr:$padding,
     ConfinedAttr<I32Attr, [IntPositive]>:$stride_h,
-    ConfinedAttr<I32Attr, [IntPositive]>:$stride_w
+    ConfinedAttr<I32Attr, [IntPositive]>:$stride_w,
+    TFL_AFAttr:$fused_activation_function
   );
 
   let results = (outs TFL_TensorOf<[F32, QI8, QUI8, QI16]>:$output);
@@ -685,12 +730,15 @@ def TFL_TransposeConvOp: TFL_Op<"transpose_conv", [
     std::vector<std::vector<int>> GetQuantizedBlockSize() { return {}; }
     // DynamicRangeQuantizedOpInterface:
     std::vector<int> GetQuantizableOperandIndices() { return {1}; }
+    // RequiresQuantizedBiasInterface
+    int GetBiasOperandIndex() { return 3; }
+    std::vector<int> GetNonBiasOperandIndices() { return {1, 2}; }
   }];
 }
 
 def TFL_AveragePool2DOp:
     TFL_Op<"average_pool_2d",
-           [NoSideEffect,
+           [Pure,
             SameOperandsAndResultsScale,
             QuantizableResult,
             DeclareOpInterfaceMethods<TFL_ArithmeticCount>]> {
@@ -718,7 +766,7 @@ def TFL_AveragePool2DOp:
 
 def TFL_ArgMaxOp : TFL_Op<"arg_max", [
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "ArgMax operator";
 
   let description = [{
@@ -737,17 +785,18 @@ def TFL_ArgMaxOp : TFL_Op<"arg_max", [
   let hasOptions = 1;
 
   DerivedTFLiteTypeAttr output_type = DerivedTFLiteTypeAttr<[{
-    return getResult().getType().cast<TensorType>().getElementType().
-        cast<IntegerType>().getWidth() > 32 ? tflite::TensorType_INT64 :
+    return llvm::cast<IntegerType>(llvm::cast<TensorType>(
+        getResult().getType()).getElementType()).getWidth() > 32 ?
+            tflite::TensorType_INT64 :
             tflite::TensorType_INT32;
     }], [{
-      TypeAttr::get(getResult().getType().cast<TensorType>().getElementType())
+      TypeAttr::get(llvm::cast<TensorType>(getResult().getType()).getElementType())
     }]>;
 }
 
 def TFL_ArgMinOp : TFL_Op<"arg_min", [
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "ArgMin operator";
 
   let description = [{
@@ -769,18 +818,18 @@ def TFL_ArgMinOp : TFL_Op<"arg_min", [
   let hasOptions = 1;
 
   DerivedTFLiteTypeAttr output_type = DerivedTFLiteTypeAttr<[{
-    return getResult().getType().cast<TensorType>().getElementType().
-        cast<IntegerType>().getWidth() > 32 ? tflite::TensorType_INT64 :
+    return llvm::cast<IntegerType>(llvm::cast<TensorType>(
+        getResult().getType()).getElementType()).getWidth() > 32 ?
+            tflite::TensorType_INT64 :
             tflite::TensorType_INT32;
     }], [{
-      TypeAttr::get(getResult().getType().cast<TensorType>().getElementType())
+      TypeAttr::get(llvm::cast<TensorType>(getResult().getType()).getElementType())
     }]>;
 }
 
 def TFL_CeilOp: TFL_Op<"ceil", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    TF_SameOperandsAndResultTypeResolveRef]> {
   let summary = "Ceil operator";
 
   let description = [{
@@ -790,11 +839,20 @@ def TFL_CeilOp: TFL_Op<"ceil", [
   let arguments = (ins TFL_FpTensor:$x);
 
   let results = (outs TFL_FpTensor:$y);
+
+  let hasFolder = 1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_ConcatenationOp : TFL_Op<"concatenation",
   [
-    NoSideEffect,
+    Pure,
     TFL_SameFirstOperandAndFirstResultElementType,
     SameOperandsAndResultsScale,
     QuantizableResult
@@ -807,14 +865,14 @@ def TFL_ConcatenationOp : TFL_Op<"concatenation",
 
   let arguments = (
     ins TFL_VariadicTensorOf<
-      [F32, I64, I32, I16, I8, QI8, QUI8, UI8, I1]>:$values,
+      [F32, I64, I32, I16, QI4, I8, QI8, QUI8, UI8, UI32, I1]>:$values,
     I32Attr:$axis,
     TFL_AFAttr:$fused_activation_function
   );
 
   let results = (outs
     TFL_TensorOf<
-      [F32, I64, I32, I16, I8, QI8, QUI8, UI8, I1]>:$output
+      [F32, I64, I32, I16, QI4, I8, QI8, QUI8, UI8, UI32, I1]>:$output
   );
 
   let hasOptions = 1;
@@ -833,7 +891,7 @@ def TFL_ConcatenationOp : TFL_Op<"concatenation",
   }];
 }
 
-def TFL_ConstOp : Op<TFL_Dialect, "pseudo_const", [ConstantLike, NoSideEffect,
+def TFL_ConstOp : Op<TFL_Dialect, "pseudo_const", [ConstantLike, Pure,
     FirstAttrDerivedResultType,
     QuantizableResult,
     DeclareOpInterfaceMethods<TFL_RuntimeVerification>]> {
@@ -868,7 +926,7 @@ def TFL_ConstOp : Op<TFL_Dialect, "pseudo_const", [ConstantLike, NoSideEffect,
 }
 
 def TFL_SparseConstOp : Op<TFL_Dialect, "pseudo_sparse_const", [
-    NoSideEffect,
+    Pure,
     FirstAttrDerivedResultType,
     QuantizableResult,
     DeclareOpInterfaceMethods<TFL_RuntimeVerification>]> {
@@ -898,17 +956,21 @@ def TFL_SparseConstOp : Op<TFL_Dialect, "pseudo_sparse_const", [
 }
 
 def TFL_ExternalConstOp : Op<TFL_Dialect, "external_const", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     DeclareOpInterfaceMethods<TFL_RuntimeVerification>]> {
   let summary = "External const op.";
 
   let description = [{
-    External const op holds a `buffer_index` which points to a constant
-    in the flatbuffer.
+    External const op that can hold :
+    - `buffer_index` which points to a constant in the flatbuffer.
+    - `external_buffer` which contains metadata for external buffer outside flatbuffer.
   }];
 
-  let arguments = (ins I32Attr:$buffer_index);
+  let arguments = (ins
+    OptionalAttr<I32Attr>:$buffer_index,
+    OptionalAttr<TFL_ExternalBufferAttr>:$external_buffer
+  );
 
   let results = (outs AnyTensor:$output);
 }
@@ -916,7 +978,21 @@ def TFL_ExternalConstOp : Op<TFL_Dialect, "external_const", [
 def TFL_Conv2DOp : TFL_ConvOp<"conv_2d", "Convolution", 0,
       [DeclareOpInterfaceMethods<InferTypeOpInterface>,
        DeclareOpInterfaceMethods<TFL_ArithmeticCount>,
-       DynamicRangeQuantizedOpInterface]> {
+       DeclareOpInterfaceMethods<RequiresQuantizedBiasInterface>,
+       DynamicRangeQuantizedOpInterface,
+       RequiresQuantizedBiasInterface]> {
+  let arguments = (
+    ins TFL_TensorOf<[F32, QI8, QUI8, QI16]>:$input,
+    TFL_TensorOf<[F32, QI4, QI8, QUI8]>:$filter,
+    TFL_1DTensorOfOrNone<[F32, I32, I64]>:$bias,
+    I32Attr:$dilation_h_factor,
+    I32Attr:$dilation_w_factor,
+    TFL_AFAttr:$fused_activation_function,
+    TFL_PaddingAttr:$padding,
+    I32Attr:$stride_h,
+    I32Attr:$stride_w
+  );
+
   let hasCanonicalizer = 1;
 
   let extraClassDeclaration = [{
@@ -927,6 +1003,10 @@ def TFL_Conv2DOp : TFL_ConvOp<"conv_2d", "Convolution", 0,
     std::vector<int> GetSparseOperands() { return {1}; }
     std::vector<std::vector<int>> GetFloatBlockSize() { return {}; }
     std::vector<std::vector<int>> GetQuantizedBlockSize() { return {}; }
+    // RequiresQuantizedBiasInterface
+    int GetBiasOperandIndex() { return 2; }
+    std::vector<int> GetNonBiasOperandIndices() { return {0, 1}; }
+
 
     // Returns whether the return types are compatible.
     static bool isCompatibleReturnTypes(TypeRange l, TypeRange r);
@@ -938,9 +1018,8 @@ def TFL_Conv2DOp : TFL_ConvOp<"conv_2d", "Convolution", 0,
 }
 
 def TFL_CosOp: TFL_Op<"cos", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    TF_SameOperandsAndResultTypeResolveRef]> {
   let summary = "Cosine operator";
 
   let description = [{
@@ -952,10 +1031,18 @@ def TFL_CosOp: TFL_Op<"cos", [
   let results = (outs TFL_FpTensor:$y);
 
   let hasFolder = 1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+
+  }];
 }
 
 def TFL_CumsumOp: TFL_Op<"cumsum", [
-    NoSideEffect,
+    Pure,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
     TFL_OperandHasRank<1, 0>]> {
@@ -968,8 +1055,8 @@ def TFL_CumsumOp: TFL_Op<"cumsum", [
   let arguments = (
     ins TFL_TensorOf<[F32, I32, I64]>:$input,
     TFL_I32Tensor:$axis,
-    DefaultValuedAttr<BoolAttr, "false">:$exclusive,
-    DefaultValuedAttr<BoolAttr, "false">:$reverse
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$exclusive,
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$reverse
   );
 
   let results = (outs TFL_TensorOf<[F32, I32, I64]>:$output);
@@ -980,10 +1067,11 @@ def TFL_CumsumOp: TFL_Op<"cumsum", [
 def TFL_DepthwiseConv2DOp :
     TFL_ConvOp<"depthwise_conv_2d", "Depthwise-separable convolution", 3,
                 [DeclareOpInterfaceMethods<TFL_ArithmeticCount>,
-                 DynamicRangeQuantizedOpInterface]> {
+                 DynamicRangeQuantizedOpInterface,
+                 RequiresQuantizedBiasInterface]> {
   let arguments = (
     ins TFL_TensorOf<[F32, QI8, QUI8, QI16]>:$input,
-    TFL_TensorOf<[F32, QI8, QUI8]>:$filter,
+    TFL_TensorOf<[F32, QI4, QI8, QUI8]>:$filter,
     TFL_1DTensorOfOrNone<[F32, I32, I64]>:$bias,
     I32Attr:$dilation_h_factor,
     I32Attr:$dilation_w_factor,
@@ -1007,23 +1095,27 @@ def TFL_DepthwiseConv2DOp :
     // DynamicRangeQuantizedOpInterface:
     bool GetDynamicRangeQuantKernelSupport() { return true; }
     std::vector<int> GetQuantizableOperandIndices() { return {1}; }
+    // RequiresQuantizedBiasInterface
+    int GetBiasOperandIndex() { return 2; }
+    std::vector<int> GetNonBiasOperandIndices() { return {0, 1}; }
   }];
 }
 
 // TODO(jpienaar): Update post discussion on semantics of FC OP.
 def TFL_FullyConnectedOp : TFL_Op<"fully_connected", [
-    NoSideEffect, AccumulatorUniformScale<2, 0, 1>,
+    Pure, AccumulatorUniformScale<2, 0, 1>,
     AffineQuantizedOpInterface,
-    AffineOpCoefficient<-1, 1>,
+    AffineOpCoefficient<0, 1>,
     TFL_SparseOp,
     DeclareOpInterfaceMethods<TFL_ArithmeticCount>,
     QuantizableResult,
-    DynamicRangeQuantizedOpInterface]> {
+    DynamicRangeQuantizedOpInterface,
+    RequiresQuantizedBiasInterface]> {
   let summary = "Fully connected op";
 
   let arguments = (ins
     TFL_TensorOf<[F32, QI8, QUI8, QI16, QUI16]>:$input,
-    TFL_TensorOf<[F32, QI8, QUI8, QI16]>:$filter,
+    TFL_TensorOf<[F32, QI2, QI4, QI8, QUI8, QI16]>:$filter,
     TFL_TensorOfOrNone<[F32, QI32, QUI32]>:$bias,
 
     TFL_AFAttr:$fused_activation_function,
@@ -1050,7 +1142,7 @@ def TFL_FullyConnectedOp : TFL_Op<"fully_connected", [
   let extraClassDeclaration = [{
     // AffineQuantizedOpInterface:
     int GetChannelDimIndex() { return 0; }
-    int GetQuantizationDimIndex() { return -1; }
+    int GetQuantizationDimIndex() { return 0; }
     // SparseOpInterface:
     std::vector<int> GetSparseOperands() { return {1}; }
     std::vector<std::vector<int>> GetFloatBlockSize() { return {{1, 4}}; }
@@ -1059,15 +1151,18 @@ def TFL_FullyConnectedOp : TFL_Op<"fully_connected", [
     bool RequireAsymmetricQuantizeInputsAttr() { return true; }
     bool GetDynamicRangeQuantKernelSupport() { return true; }
     std::vector<int> GetQuantizableOperandIndices() { return {1}; }
+    // RequiresQuantizedBiasInterface
+    int GetBiasOperandIndex() { return 2; }
+    std::vector<int> GetNonBiasOperandIndices() { return {0, 1}; }
   }];
 }
 
 def TFL_BatchMatMulOp : TFL_Op<"batch_matmul", [
-   NoSideEffect,
+   Pure,
    TFL_OperandHasAtleastRank<0, 2>,
    TFL_OperandHasAtleastRank<1, 2>,
    QuantizableResult,
-   PredOpTrait<"x and output must have same element type or they are int8 and int32",
+   TFL_RuntimePredOpTrait<"x and output must have same element type or they are int8 and int32",
        Or<[TFL_TCresVTEtIsSameAsOp<0, 0>,
            And<[CPred<"getElementTypeOrSelf($_op.getOperand(0)).isInteger(8)">,
                 CPred<"getElementTypeOrSelf($_op.getOperand(1)).isInteger(8)">,
@@ -1088,14 +1183,14 @@ in the batch dimensions and broadcasting.
       `inputs[0]`: required: input LHS
       `inputs[1]`: required: input RHS
       `adjoint_lhs`: optional: Transpose LHS (default false)
-      `adjoint_lhs`: optional: Transpose LHS (default false)
+      `adjoint_rhs`: optional: Transpose RHS (default false)
   }];
 
   let arguments = (ins
     TFL_TensorOf<[F32, QI8, QI16, I8]>:$x,
     TFL_TensorOf<[F32, QI8, QI16, I8]>:$y,
-    DefaultValuedAttr<BoolAttr, "false">:$adj_x,
-    DefaultValuedAttr<BoolAttr, "false">:$adj_y,
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$adj_x,
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$adj_y,
     // Used in post-training dynamic range quantization. If the value is true,
     // input activations are asymmetrically quantized.
     OptionalAttr<BoolAttr>:$asymmetric_quantize_inputs
@@ -1107,6 +1202,8 @@ in the batch dimensions and broadcasting.
 
   let hasOptions = 1;
 
+  let hasVerifier = 1;
+
   let extraClassDeclaration = [{
     // DynamicRangeQuantizedOpInterface:
     bool RequireAsymmetricQuantizeInputsAttr() { return true; }
@@ -1116,7 +1213,7 @@ in the batch dimensions and broadcasting.
 }
 
 def TFL_GatherOp : TFL_Op<"gather", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale,
     TFL_OperandHasAtleastRank<0, 1>,
@@ -1131,10 +1228,10 @@ def TFL_GatherOp : TFL_Op<"gather", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I1, I8, I32, I64, TFL_Str, UI8, QI8, QUI8, QI16]>:$params,
-    TFL_TensorOf<[I32, I64]>:$indices,
+    TFL_TensorOf<[F32, I1, TFL_I4, I8, I16, I32, I64, TFL_Str, UI8, QI8, QUI8, QI16]>:$params,
+    TFL_TensorOf<[I16, I32, I64]>:$indices,
     I32Attr:$axis,
-    DefaultValuedAttr<I32Attr, "0">:$batch_dims
+    DefaultValuedOptionalAttr<I32Attr, "0">:$batch_dims
   );
 
   let builders =
@@ -1144,12 +1241,14 @@ def TFL_GatherOp : TFL_Op<"gather", [
   ];
 
   let results = (outs
-    TFL_TensorOf<[F32, I1, I8, I32, I64, TFL_Str, UI8, QI8, QUI8, QI16]>:$output
+    TFL_TensorOf<[F32, I1, TFL_I4, I8, I16, I32, I64, TFL_Str, UI8, QI8, QUI8, QI16]>:$output
   );
 
   let hasOptions = 1;
 
   let hasVerifier = 1;
+
+  let hasFolder = 1;
 
   let extraClassDeclaration = [{
     // DynamicRangeQuantizedOpInterface:
@@ -1158,7 +1257,7 @@ def TFL_GatherOp : TFL_Op<"gather", [
 }
 
 def TFL_GatherNdOp : TFL_Op<"gather_nd", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale,
     PredOpTrait<"params and output must have same element type",
@@ -1170,17 +1269,19 @@ def TFL_GatherNdOp : TFL_Op<"gather_nd", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I8, I16, I64, I32, UI8, TFL_Str]>:$params,
-    TFL_I32OrI64Tensor:$indices
+    TFL_TensorOf<[F32, I1, I8, I16, I64, I32, UI8, QI8, TFL_Str]>:$params,
+    TFL_TensorOf<[I16, I32, I64]>:$indices
   );
 
   let results = (outs
-    TFL_TensorOf<[F32, I8, I16, I64, I32, UI8, TFL_Str]>:$output
+    TFL_TensorOf<[F32, I1, I8, I16, I64, I32, UI8, QI8, TFL_Str]>:$output
   );
+
+  let hasFolder = 1;
 }
 
 def TFL_ScatterNdOp : TFL_Op<"scatter_nd", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale,
     TFL_OperandHasAtleastRank<0, 1>,
@@ -1215,7 +1316,7 @@ def TFL_LessEqualOp : TFL_Op<"less_equal", [
     QuantizableResult,
     ComparisonOpSameElementTypeConstraint,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 4>,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Less_equal operator";
 
   let description = [{
@@ -1232,6 +1333,8 @@ def TFL_LessEqualOp : TFL_Op<"less_equal", [
 
   let hasCustomAssemblyFormat = 1;
 
+  let hasFolder = 1;
+
   let extraClassDefinition = [{
     ParseResult $cppClass::parse(OpAsmParser &parser, OperationState &result) {
       return parseOneResultSameOperandTypeOp(parser, result);
@@ -1246,9 +1349,8 @@ def TFL_LessEqualOp : TFL_Op<"less_equal", [
 
 def TFL_LocalResponseNormalizationOp : TFL_Op<"local_response_normalization", [
     TFL_OperandHasRank<0, 4>,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType,
-    NoSideEffect]> {
+    TF_SameOperandsAndResultTypeResolveRef,
+    Pure]> {
   let summary = "Local Response Normalization.";
 
   let description = [{
@@ -1278,6 +1380,13 @@ convolutional neural networks (NIPS 2012)](http://papers.nips.cc/paper/4824-imag
   );
 
   let hasOptions = 1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_GreaterEqualOp : TFL_Op<"greater_equal", [
@@ -1285,7 +1394,7 @@ def TFL_GreaterEqualOp : TFL_Op<"greater_equal", [
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 4>,
     ResultsBroadcastableShape,
     ComparisonOpSameElementTypeConstraint,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Greater_equal operator";
 
   let description = [{
@@ -1293,14 +1402,16 @@ def TFL_GreaterEqualOp : TFL_Op<"greater_equal", [
   }];
 
   let arguments = (
-      ins TFL_TensorOf<[F32, I32, I64, QUI8, QI8]>:$lhs,
-      TFL_TensorOf<[F32, I32, I64, QUI8, QI8]>:$rhs);
+      ins TFL_TensorOf<[F32, I16, I32, I64, QUI8, QI8]>:$lhs,
+      TFL_TensorOf<[F32, I16, I32, I64, QUI8, QI8]>:$rhs);
 
   let results = (outs TFL_BoolTensor:$output);
 
   let builders = [TFL_ComparisonBinaryBuilder];
 
   let hasCustomAssemblyFormat = 1;
+
+  let hasFolder = 1;
 
   let extraClassDefinition = [{
     ParseResult $cppClass::parse(OpAsmParser &parser, OperationState &result) {
@@ -1316,7 +1427,7 @@ def TFL_GreaterEqualOp : TFL_Op<"greater_equal", [
 
 def TFL_MatrixDiagOp : TFL_Op<"matrix_diag", [
   QuantizableResult,
-  NoSideEffect,
+  Pure,
   TFL_OperandHasAtleastRank<0, 1>,
   PredOpTrait<"operand and result must have the same element type",
     TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
@@ -1347,7 +1458,7 @@ def TFL_MatrixSetDiagOp : TFL_Op<"matrix_set_diag", [
     TFL_OperandHasAtleastRank<0, 2>,
     PredOpTrait<"input and result must have the same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect]> {
+    Pure]> {
   let summary = [{
     Returns a batched matrix tensor with new batched diagonal values.
   }];
@@ -1377,7 +1488,7 @@ innermost matrices.  These will be overwritten by the values in `diagonal`.
 // NonMaxSuppressionV4 performs hard NMS.
 
 def TFL_NonMaxSuppressionV4Op : TFL_Op<"non_max_suppression_v4", [
-  NoSideEffect,
+  Pure,
   // Operand 0 (boxes) should have rank 2 with the dim[1] == 4 (box corners)
   TFL_OperandHasRank<0, 2>,
   PredOpTrait<"boxes should have dim[1] == 4",
@@ -1426,7 +1537,7 @@ using the `tf.gather operation`.  For example:
 }
 
 def TFL_NonMaxSuppressionV5Op : TFL_Op<"non_max_suppression_v5", [
-  NoSideEffect,
+  Pure,
   // Operand 0 (boxes) should have rank 2 with the dim[1] == 4 (box corners)
   TFL_OperandHasRank<0, 2>,
   PredOpTrait<"boxes should have dim[1] == 4",
@@ -1486,7 +1597,7 @@ def TFL_NotEqualOp : TFL_Op<"not_equal", [
     ComparisonOpSameElementTypeConstraint,
     ResultsBroadcastableShape,
     Commutative,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Not_equal operator";
 
   let description = [{
@@ -1494,10 +1605,12 @@ def TFL_NotEqualOp : TFL_Op<"not_equal", [
   }];
 
   let arguments = (
-      ins TFL_TensorOf<[I1, F32, I32, I64, QUI8, QI8, TFL_Quint8, TFL_Str]>:$lhs,
-      TFL_TensorOf<[I1, F32, I32, I64, QUI8, QI8, TFL_Quint8, TFL_Str]>:$rhs);
+      ins TFL_TensorOf<[I1, F32, I32, I64, QUI8, QI8, QI16, TFL_Quint8, TFL_Str]>:$lhs,
+      TFL_TensorOf<[I1, F32, I32, I64, QUI8, QI8, QI16, TFL_Quint8, TFL_Str]>:$rhs);
 
   let results = (outs TFL_BoolTensor:$output);
+
+  let hasFolder = 1;
 
   let builders =
   [
@@ -1523,9 +1636,10 @@ def TFL_DivOp : TFL_Op<"div", [
     // TODO(fengliuai): NoQuantizableResult is only correct for int8
     // quantization. update to handle Uint8 quantization.
     BinaryOpSameElementTypeConstraint,
-    TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 5>,
+    TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 6>,
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
+    QuantizableResult,
     DeclareOpInterfaceMethods<TFL_ArithmeticCount>]> {
   let summary = "Division operator";
 
@@ -1534,11 +1648,11 @@ def TFL_DivOp : TFL_Op<"div", [
   }];
 
   let arguments = (
-      ins TFL_TensorOf<[F32, I32, QUI8]>:$lhs,
-      TFL_TensorOf<[F32, I32, QUI8]>:$rhs,
+      ins TFL_TensorOf<[F32, I32, QUI8, QI8, QI16]>:$lhs,
+      TFL_TensorOf<[F32, I32, QUI8, QI8, QI16]>:$rhs,
       TFL_AFAttr:$fused_activation_function);
 
-  let results = (outs TFL_TensorOf<[F32, I32, QUI8]>:$output);
+  let results = (outs TFL_TensorOf<[F32, I32, QUI8, QI8, QI16]>:$output);
 
   let builders = [TFL_FusedBroadcastableBinaryBuilder];
 
@@ -1559,7 +1673,7 @@ def TFL_DivOp : TFL_Op<"div", [
 }
 
 def TFL_EluOp: TFL_Op<"elu", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultShape,
     TFL_SameFirstOperandAndFirstResultElementType]> {
   let summary = "Exponential Linear Unit operator";
@@ -1574,14 +1688,21 @@ def TFL_EluOp: TFL_Op<"elu", [
   let results = (outs TFL_TensorOf<[F32, I8]>:$y);
 
   let hasOptions = 0;
+
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(input.getType());
+    }]>
+  ];
 }
 
 def TFL_EmbeddingLookupOp: TFL_Op<"embedding_lookup",
-    [NoSideEffect,
-     PredOpTrait<"value and output must have same element type",
-       TFL_TCresVTEtIsSameAsOp<0, 1>>,
+    [Pure,
      TFL_OperandHasRank<0, 1>,
      TFL_OperandHasRankAtLeast<1, 2>,
+     AffineQuantizedOpInterface,
      DynamicRangeQuantizedOpInterface,
      QuantizableResult
     ]> {
@@ -1593,12 +1714,17 @@ def TFL_EmbeddingLookupOp: TFL_Op<"embedding_lookup",
 
   let arguments = (ins
     TFL_TensorOf<[I32]>:$lookup,
-    TFL_TensorOf<[F32, I8, UI8]>:$value
+    TFL_TensorOf<[F32, I8, UI8, QI8, QUI8, QI4, QI2]>:$value
    );
 
   let results = (outs TFL_TensorOf<[F32, I8, UI8]>:$output);
 
+  let hasFolder = 1;
+
   let extraClassDeclaration = [{
+    // AffineQuantizedOpInterface:
+    int GetChannelDimIndex() { return 0; }
+    int GetQuantizationDimIndex() { return 0; }
     // DynamicRangeQuantizedOpInterface:
     std::vector<int> GetQuantizableOperandIndices() { return {1}; }
   }];
@@ -1606,7 +1732,7 @@ def TFL_EmbeddingLookupOp: TFL_Op<"embedding_lookup",
 
 def TFL_EqualOp: TFL_Op<"equal", [
     Commutative,
-    NoSideEffect,
+    Pure,
     ResultsBroadcastableShape,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 4>,
     QuantizableResult,
@@ -1619,33 +1745,56 @@ def TFL_EqualOp: TFL_Op<"equal", [
 
   let arguments = (
     ins
-    TFL_TensorOf<[I1, F32, I32, I64, QI8, QUI8, UI8, TFL_Str]>:$x,
-    TFL_TensorOf<[I1, F32, I32, I64, QI8, QUI8, UI8, TFL_Str]>:$y
+    TFL_TensorOf<[I1, F32, I16, I32, I64, QI8, QUI8, QI16, UI8, TFL_Str]>:$x,
+    TFL_TensorOf<[I1, F32, I16, I32, I64, QI8, QUI8, QI16, UI8, TFL_Str]>:$y
   );
 
   let results = (outs TFL_BoolTensor:$output);
 
   let builders = [TFL_ComparisonBinaryBuilder];
+
+  let hasFolder = 1;
 }
 
 def TFL_ExpOp: TFL_Op<"exp", [
-    NoSideEffect,
-    SameOperandsAndResultType]> {
+    Pure,
+    QuantizableResult,
+    TFL_SameFirstOperandAndFirstResultElementType]> {
   let summary = "Natural exponentiation operator";
 
   let description = [{
     Performs element-wise natural exponentiation operation on input.
   }];
 
-  let arguments = (ins TFL_FpTensor:$x);
+  let arguments = (ins TFL_TensorOf<[F32, QI8, QI16]>:$x);
 
-  let results = (outs TFL_FpTensor:$y);
+  let results = (outs TFL_TensorOf<[F32, QI8, QI16]>:$y);
+
+  let hasFolder = 1;
+
+  // This builder doesn't work with quantized type, so it can only be used by
+  // non-quantization tablegen patterns. Currently, it is used by the
+  // elementwise-move reordering pattern in the optimize_patterns.td
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(input.getType());
+    }]>
+  ];
 
   let hasOptions = 0b1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_ExpandDimsOp: TFL_Op<"expand_dims", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultsScale,
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
@@ -1693,7 +1842,7 @@ size 1.
   let hasOptions = 1;
 }
 
-def TFL_SqueezeOp: TFL_Op<"squeeze", [NoSideEffect,
+def TFL_SqueezeOp: TFL_Op<"squeeze", [Pure,
                                       QuantizableResult,
                                       SameOperandsAndResultsScale]> {
   let summary = "Removes dimensions of size 1 from the shape of a tensor.";
@@ -1721,7 +1870,7 @@ shape(squeeze(t, [2, 4])) ==> [1, 2, 3, 1]
 
   let arguments = (ins
     AnyTensor:$input,
-    ConfinedAttr<DefaultValuedAttr<I64ArrayAttr, "{}">, [TFL_ArrayMaxCount<8>]>:$squeeze_dims
+    ConfinedAttr<DefaultValuedOptionalAttr<I64ArrayAttr, "{}">, [TFL_ArrayMaxCount<8>]>:$squeeze_dims
   );
 
   let results = (outs
@@ -1735,7 +1884,7 @@ shape(squeeze(t, [2, 4])) ==> [1, 2, 3, 1]
 }
 
 def TFL_FillOp: TFL_Op<"fill", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultsScale,
     QuantizableResult,
     PredOpTrait<"input and result must have same element type",
@@ -1746,17 +1895,16 @@ def TFL_FillOp: TFL_Op<"fill", [
   }];
 
   let arguments = (ins TFL_I32OrI64Tensor:$dims,
-                   TFL_TensorOf<[F32, I32, I64, I1, QI8, QI16, TFL_Str]>:$input);
+                   TFL_TensorOf<[F32, F16, I32, I64, I1, QI8, QI16, TFL_Str]>:$input);
 
-  let results = (outs TFL_TensorOf<[F32, I32, I64, I1, QI8, QI16, TFL_Str]>:$result);
+  let results = (outs TFL_TensorOf<[F32, F16, I32, I64, I1, QI8, QI16, TFL_Str]>:$result);
 
   let hasOptions = 0;
 }
 
 def TFL_FloorOp: TFL_Op<"floor", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    TF_SameOperandsAndResultTypeResolveRef]> {
   let summary = "Floor operator";
 
   let description = [{
@@ -1766,11 +1914,20 @@ def TFL_FloorOp: TFL_Op<"floor", [
   let arguments = (ins TFL_FpTensor:$x);
 
   let results = (outs TFL_FpTensor:$y);
+
+  let hasFolder = 1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_FloorDivOp : TFL_Op<"floor_div", [
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
     BinaryOpSameElementTypeConstraint,
     PredOpTrait<"lhs and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
@@ -1782,9 +1939,10 @@ def TFL_FloorDivOp : TFL_Op<"floor_div", [
   }];
 
   let arguments = (
-    ins TFL_TensorOf<[F32, I32]>:$lhs, TFL_TensorOf<[F32, I32]>:$rhs);
+    ins TFL_TensorOf<[F32, I8, I16, I32]>:$lhs,
+    TFL_TensorOf<[F32, I8, I16, I32]>:$rhs);
 
-  let results = (outs TFL_TensorOf<[F32, I32]>:$output);
+  let results = (outs TFL_TensorOf<[F32, I8, I16, I32]>:$output);
 
   let builders = [TFL_BroadcastableBinaryBuilder];
 
@@ -1802,7 +1960,7 @@ def TFL_FloorDivOp : TFL_Op<"floor_div", [
 
 def TFL_FloorModOp : TFL_Op<"floor_mod", [
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
     BinaryOpSameElementTypeConstraint,
     PredOpTrait<"lhs and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
@@ -1814,10 +1972,10 @@ def TFL_FloorModOp : TFL_Op<"floor_mod", [
   }];
 
   let arguments = (
-    ins TFL_TensorOf<[I32, I64, F32]>:$lhs,
-    TFL_TensorOf<[I32, I64, F32]>:$rhs);
+    ins TFL_TensorOf<[I8, I16, I32, I64, F32]>:$lhs,
+    TFL_TensorOf<[I8, I16, I32, I64, F32]>:$rhs);
 
-  let results = (outs TFL_TensorOf<[I32, I64, F32]>:$output);
+  let results = (outs TFL_TensorOf<[I8, I16, I32, I64, F32]>:$output);
 
   let builders = [TFL_BroadcastableBinaryBuilder];
 }
@@ -1827,7 +1985,7 @@ def TFL_GreaterOp : TFL_Op<"greater", [
     ComparisonOpSameElementTypeConstraint,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 4>,
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Greater operator";
 
   let description = [{
@@ -1844,6 +2002,8 @@ def TFL_GreaterOp : TFL_Op<"greater", [
 
   let hasCustomAssemblyFormat = 1;
 
+  let hasFolder = 1;
+
   let extraClassDefinition = [{
     ParseResult $cppClass::parse(OpAsmParser &parser, OperationState &result) {
       return parseOneResultSameOperandTypeOp(parser, result);
@@ -1855,7 +2015,7 @@ def TFL_GreaterOp : TFL_Op<"greater", [
 }
 
 def TFL_HardSwishOp: TFL_Op<"hard_swish", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultShape,
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
@@ -1872,9 +2032,19 @@ def TFL_HardSwishOp: TFL_Op<"hard_swish", [
   let results = (outs TFL_TensorOf<[F32, QUI8, QI8]>:$output);
 
   let hasOptions = 0;
+
+  // This builder doesn't work with quantized type, so it can only be used by
+  // non-quantization tablegen patterns.
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(input.getType());
+    }]>
+  ];
 }
 
-def TFL_L2NormalizationOp : TFL_Op<"l2_normalization", [NoSideEffect,
+def TFL_L2NormalizationOp : TFL_Op<"l2_normalization", [Pure,
     FixedOutputRangeInterface,
     QuantizableResult,
     DeclareOpInterfaceMethods<TFL_ArithmeticCount>]> {
@@ -1899,12 +2069,12 @@ def TFL_L2NormalizationOp : TFL_Op<"l2_normalization", [NoSideEffect,
   // FixedOutputRangeInterface:
   quant::UniformQuantizedType GetFixedOutputRange(
       bool is_signed, int bit_width) {
-    auto result_type = output().getType();
+    auto result_type = getOutput().getType();
     // central_value = min_value / 2 + (max_value - 1) / 2 + 1
     // zero_point = central_value
     // scale = 1. / (central_value - min_value)
-    return quant::GetFixedOutputRange(is_signed, bit_width, result_type,
-        /*scale=*/1.0 / 128, /*zero_point=*/0);
+    return mlir::TFL::GetFixedOutputRange(is_signed, bit_width, result_type,
+        /*scale=*/1.0 / (1<<(bit_width-1)), /*zero_point=*/0);
   }
   }];
 }
@@ -1912,7 +2082,7 @@ def TFL_L2NormalizationOp : TFL_Op<"l2_normalization", [NoSideEffect,
 def TFL_LeakyReluOp: TFL_Op<"leaky_relu", [
     SameOperandsAndResultShape,
     QuantizableResult,
-    NoSideEffect,
+    Pure,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
   let summary = "Leaky Relu operator";
@@ -1938,7 +2108,7 @@ def TFL_LessOp : TFL_Op<"less", [
     ComparisonOpSameElementTypeConstraint,
     QuantizableResult,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 4>,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Less operator";
 
   let description = [{
@@ -1946,14 +2116,16 @@ def TFL_LessOp : TFL_Op<"less", [
   }];
 
   let arguments = (
-    ins TFL_TensorOf<[F32, I32, I64, QUI8, QI8, TFL_Quint8]>:$lhs,
-    TFL_TensorOf<[F32, I32, I64, QUI8, QI8, TFL_Quint8]>:$rhs);
+    ins TFL_TensorOf<[F32, I16, I32, I64, QUI8, QI8, TFL_Quint8]>:$lhs,
+    TFL_TensorOf<[F32, I16, I32, I64, QUI8, QI8, TFL_Quint8]>:$rhs);
 
   let results = (outs TFL_BoolTensor:$output);
 
   let builders = [TFL_ComparisonBinaryBuilder];
 
   let hasCustomAssemblyFormat = 1;
+
+  let hasFolder = 1;
 
   let extraClassDefinition = [{
     ParseResult $cppClass::parse(OpAsmParser &parser, OperationState &result) {
@@ -1965,7 +2137,7 @@ def TFL_LessOp : TFL_Op<"less", [
   }];
 }
 
-def TFL_LogicalAndOp : TFL_Op<"logical_and", [NoSideEffect]> {
+def TFL_LogicalAndOp : TFL_Op<"logical_and", [ResultsBroadcastableShape, Pure]> {
   let summary = "Logical AND operator";
 
   let description = [{
@@ -1980,6 +2152,8 @@ def TFL_LogicalAndOp : TFL_Op<"logical_and", [NoSideEffect]> {
 
   let hasCustomAssemblyFormat = 1;
 
+  let hasFolder = 1;
+
   let extraClassDefinition = [{
     ParseResult $cppClass::parse(OpAsmParser &parser, OperationState &result) {
       return parseOneResultSameOperandTypeOp(parser, result);
@@ -1991,8 +2165,9 @@ def TFL_LogicalAndOp : TFL_Op<"logical_and", [NoSideEffect]> {
 }
 
 def TFL_LogicalNotOp : TFL_Op<"logical_not", [
-    NoSideEffect,
-    SameOperandsAndResultShape]> {
+    Pure,
+    SameOperandsAndResultType
+    ]> {
   let summary = "Logical NOT operator";
 
   let description = [{
@@ -2002,9 +2177,11 @@ def TFL_LogicalNotOp : TFL_Op<"logical_not", [
   let arguments = (ins TFL_BoolTensor:$lhs);
 
   let results = (outs TFL_BoolTensor:$output);
+
+  let hasFolder = 1;
 }
 
-def TFL_LogicalOrOp : TFL_Op<"logical_or", [NoSideEffect]> {
+def TFL_LogicalOrOp : TFL_Op<"logical_or", [ResultsBroadcastableShape, Pure]> {
   let summary = "Logical OR operator";
 
   let description = [{
@@ -2019,6 +2196,8 @@ def TFL_LogicalOrOp : TFL_Op<"logical_or", [NoSideEffect]> {
 
   let hasCustomAssemblyFormat = 1;
 
+  let hasFolder = 1;
+
   let extraClassDefinition = [{
     ParseResult $cppClass::parse(OpAsmParser &parser, OperationState &result) {
       return parseOneResultSameOperandTypeOp(parser, result);
@@ -2030,7 +2209,7 @@ def TFL_LogicalOrOp : TFL_Op<"logical_or", [NoSideEffect]> {
 }
 
 def TFL_LogisticOp: TFL_Op<"logistic", [
-    NoSideEffect,
+    Pure,
     PredOpTrait<"x and y must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
     SameOperandsAndResultShape,
@@ -2051,11 +2230,12 @@ def TFL_LogisticOp: TFL_Op<"logistic", [
   // FixedOutputRangeInterface:
   quant::UniformQuantizedType GetFixedOutputRange(
       bool is_signed, int bit_width) {
-    auto result_type = y().getType();
+    auto result_type = getY().getType();
     // zero_point = 0
     // scale = 1. / (max_value + 1)
-    return quant::GetFixedOutputRange(is_signed, bit_width, result_type,
-        /*scale=*/1.0 / 256, /*zero_point=*/-128);
+    return mlir::TFL::GetFixedOutputRange(is_signed, bit_width, result_type,
+        /*scale=*/1.0 / (1<<(bit_width)),
+        /*zero_point=*/-(1<<(bit_width-1)));
   }
   }];
 
@@ -2072,24 +2252,41 @@ def TFL_LogisticOp: TFL_Op<"logistic", [
 }
 
 def TFL_LogOp: TFL_Op<"log", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    QuantizableResult,
+    TFL_SameFirstOperandAndFirstResultElementType]> {
   let summary = "Natural logarithm operator";
 
   let description = [{
     Performs element-wise natural logarithm operation on input.
   }];
 
-  let arguments = (ins TFL_FpTensor:$x);
+  let arguments = (ins TFL_TensorOf<[F32, QI8]>:$x);
 
-  let results = (outs TFL_FpTensor:$y);
+  let results = (outs TFL_TensorOf<[F32, QI8]>:$y);
 
   let hasFolder = 1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
+
+  // This builder doesn't work with quantized type, so it can only be used by
+  // non-quantization tablegen patterns.
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(input.getType());
+    }]>
+  ];
 }
 
 def TFL_LogSoftmaxOp : TFL_Op<"log_softmax", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultShape,
     PredOpTrait<"x and y must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
@@ -2114,34 +2311,20 @@ def TFL_LogSoftmaxOp : TFL_Op<"log_softmax", [
   // FixedOutputRangeInterface:
   quant::UniformQuantizedType GetFixedOutputRange(
       bool is_signed, int bit_width) {
-    auto result_type = output().getType();
+    auto result_type = getOutput().getType();
     // zero_point = max_value
     // scale = -log_softmax_output_min / (max_value + 1)
-    return quant::GetFixedOutputRange(is_signed, bit_width, result_type,
+    return mlir::TFL::GetFixedOutputRange(is_signed, bit_width, result_type,
         /*scale=*/16.0 / 256, /*zero_point=*/127);
   }
   }];
 }
 
-// TODO(ashwinm): Revisit the granularity of the PredOpTraits. We could
-// break this into smaller PredOpTraits, each with more descriptive messages
-// that would make it easier to trace failures OR, need a way to specify desc
-// per Predicate inside the trait and get tablegen to use that to emit error
-// message.
-def MaxPoolOperandAndResultConstraints : PredOpTrait<"MaxPool2D operand and "
-    "result types match specified constraints",
-  And<[
-    // The input and output tensors should have the same elemental type
-    // and they should be one of the specified types below.
-    TCopVTEtIs<0, AnyTypeOf<[F32, QI8, QUI8]>>,
-    TFL_TCresVTEtIsSameAsOp<0, 0>]>>;
-
 def TFL_MaxPool2DOp : TFL_Op<"max_pool_2d", [
     TFL_OperandHasRank<0, 4>,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
-    MaxPoolOperandAndResultConstraints,
+    Pure,
     SameOperandsAndResultsScale,
     QuantizableResult,
     DeclareOpInterfaceMethods<TFL_ArithmeticCount>]> {
@@ -2173,7 +2356,7 @@ def TFL_MaxPool2DOp : TFL_Op<"max_pool_2d", [
 
 def TFL_MaximumOp : TFL_Op<"maximum", [
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 5>,
     Commutative,
@@ -2192,6 +2375,8 @@ def TFL_MaximumOp : TFL_Op<"maximum", [
     TFL_TensorOf<[F32, TFL_Int32Or64, QI8, QUI8, QI16]>:$max
   );
 
+  let hasFolder = 1;
+
   let builders = [TFL_BroadcastableBinaryBuilder];
 
   let hasOptions = 0;
@@ -2201,7 +2386,7 @@ def TFL_MeanOp : TFL_Op<"mean", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Mean operator";
 
   let description = [{
@@ -2214,7 +2399,7 @@ def TFL_MeanOp : TFL_Op<"mean", [
 
   let arguments = (ins
     TFL_TensorOf<[F32, I32, I64, QI8, QUI8, UI8, QI16]>:$input,
-    TFL_TensorOf<[I32, I64]>:$axis,
+    TFL_TensorOf<[I32]>:$axis,
     BoolAttr:$keep_dims
   );
 
@@ -2227,7 +2412,7 @@ def TFL_MeanOp : TFL_Op<"mean", [
 
 def TFL_OneHotOp : TFL_Op<"one_hot", [
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "OneHot operator";
 
   let description = [{
@@ -2256,9 +2441,8 @@ def TFL_OneHotOp : TFL_Op<"one_hot", [
 }
 
 def TFL_RoundOp: TFL_Op<"round", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    TF_SameOperandsAndResultTypeResolveRef]> {
   let summary = "Round operator";
 
   let description = [{
@@ -2272,15 +2456,23 @@ Rounds the values of a tensor to the nearest integer, element-wise.
   let results = (outs
     TFL_FpTensor:$y
   );
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_SliceOp : TFL_Op<"slice", [
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultsScale,
-    TFL_OperandHasRankAtMost<0, 5>,
+    TFL_RuntimePredOpTrait<"input must have rank at most 6",
+      TFL_OperandHasRankAtMostPred<0, 6>>,
     TFL_OperandHasRankAtMost<1, 1>,
     TFL_OperandHasRankAtMost<2, 1>]> {
   let summary = "Return a slice from 'input'.";
@@ -2300,26 +2492,29 @@ equivalent to setting:
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I32, I64, I8, UI8, I1, TFL_Str, QI8, QUI8, TFL_Quint8, QI16]>:$input,
+    TFL_TensorOf<[F32, I32, I64, QI4, I8, UI8, UI32, I1, TFL_Str, QI8, QUI8, TFL_Quint8, QI16]>:$input,
     TFL_I32OrI64Tensor:$begin,
     TFL_I32OrI64Tensor:$size
   );
 
   let results = (outs
-    TFL_TensorOf<[F32, I32, I64, I8, UI8, I1, TFL_Str, QI8, QUI8, TFL_Quint8, QI16]>:$output
+    TFL_TensorOf<[F32, I32, I64, QI4, I8, UI8, UI32, I1, TFL_Str, QI8, QUI8, TFL_Quint8, QI16]>:$output
   );
 
   let hasVerifier = 1;
 
   let hasCanonicalizer = 1;
+
+  let hasFolder = 1;
 }
 
 def TFL_SumOp: TFL_Op<"sum", [
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
-    SameOperandsAndResultsScale]> {
+    // TODO(b/215655380): Re-enable this once there is 16-bit MLIR quantizer.
+    // SameOperandsAndResultsScale,
+    Pure]> {
 
   let summary = "Sum operator";
 
@@ -2338,19 +2533,28 @@ def TFL_SumOp: TFL_Op<"sum", [
   let hasOptions = 1;
   let customOption = "ReducerOptions";
 
-  let extraClassDeclaration = [{
-    // SameScalesOpInterface:
-    bool RequiredSameOperandsAndResultsScale(bool sign, int bit_width) {
-      // Eight-bit types don't require same operands and results scales.
-      return bit_width != 8;
-    }
-  }];
+  let hasFolder = 1;
+
+  let builders = [
+    OpBuilder<(ins "Value":$input, "Value":$axes,
+      "BoolAttr":$keep_dims)>
+  ];
+
+  // TODO(b/215655380): Re-enable this once there is 16-bit MLIR quantizer.
+  //
+  //let extraClassDeclaration = [{
+  //  // SameScalesOpInterface:
+  //  bool RequiredSameOperandsAndResultsScale(bool sign, int bit_width) {
+  //    // Eight-bit types don't require same operands and results scales.
+  //    return bit_width != 8;
+  //  }
+  //}];
 }
 
 def TFL_ReduceMinOp: TFL_Op<"reduce_min", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale]> {
   let summary = "Min-reduction operator";
@@ -2375,7 +2579,7 @@ def TFL_ReduceMinOp: TFL_Op<"reduce_min", [
 def TFL_ReduceMaxOp: TFL_Op<"reduce_max", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale]> {
   let summary = "Max-reduction operator";
@@ -2401,7 +2605,7 @@ def TFL_ReduceProdOp: TFL_Op<"reduce_prod", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Prod-reduction operator";
 
   let description = [{
@@ -2423,7 +2627,7 @@ def TFL_ReduceProdOp: TFL_Op<"reduce_prod", [
 
 def TFL_MinimumOp : TFL_Op<"minimum", [
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 5>,
     Commutative,
     QuantizableResult,
@@ -2442,6 +2646,8 @@ def TFL_MinimumOp : TFL_Op<"minimum", [
     TFL_TensorOf<[F32, TFL_Int32Or64, QI8, QUI8, QI16]>:$min
   );
 
+  let hasFolder = 1;
+
   let builders = [TFL_BroadcastableBinaryBuilder];
 
   let hasOptions = 0;
@@ -2449,7 +2655,7 @@ def TFL_MinimumOp : TFL_Op<"minimum", [
 
 def TFL_MulOp : TFL_Op<"mul", [
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
     Commutative,
     QuantizableResult,
     BinaryOpSameElementTypeConstraint,
@@ -2463,11 +2669,11 @@ def TFL_MulOp : TFL_Op<"mul", [
   }];
 
   let arguments = (
-    ins TFL_TensorOf<[F32, I32, I64, QI8, QUI8, QI16, Complex<F<32>>]>:$lhs,
-    TFL_TensorOf<[F32, I32, I64, QI8, QUI8, QI16, Complex<F<32>>]>:$rhs,
+    ins TFL_TensorOf<[F32, I32, UI32, I64, QI8, QUI8, QI16, I16, Complex<F<32>>]>:$lhs,
+    TFL_TensorOf<[F32, I32, UI32, I64, QI8, QUI8, QI16, I16, Complex<F<32>>]>:$rhs,
     TFL_AFAttr:$fused_activation_function);
 
-  let results = (outs TFL_TensorOf<[F32, I32, I64, QI8, QUI8, QI16, Complex<F<32>>]>:$output);
+  let results = (outs TFL_TensorOf<[F32, I32, UI32, I64, QI8, QUI8, QI16, I16, Complex<F<32>>]>:$output);
 
   let hasFolder = 1;
 
@@ -2488,9 +2694,8 @@ def TFL_MulOp : TFL_Op<"mul", [
 }
 
 def TFL_NegOp: TFL_Op<"neg", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    TF_SameOperandsAndResultTypeResolveRef]> {
   let summary = "Negation operator";
 
   let description = [{
@@ -2504,11 +2709,18 @@ def TFL_NegOp: TFL_Op<"neg", [
   let hasOptions = 0b1;
 
   let hasFolder = 1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_PackOp : TFL_Op<"pack", [
     TFL_SameFirstOperandAndFirstResultElementType,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale]> {
   let summary = "Packs a list of tensors along a dimension into one tensor";
@@ -2541,14 +2753,14 @@ def TFL_PackOp : TFL_Op<"pack", [
   }];
 
   let arguments = (ins
-    TFL_VariadicTensorOf<[F32, I8, I16, I32, I64, UI8, QI8, QUI8, QI16, TFL_Quint8]>:$values,
+    TFL_VariadicTensorOf<[F32, I8, I16, I32, I64, UI8, UI32, QI8, QUI8, QI16, TFL_Quint8]>:$values,
 
     ConfinedAttr<I32Attr, [IntPositive]>:$values_count,
     I32Attr:$axis
   );
 
   let results = (outs
-    TFL_TensorOf<[F32, I8, I16, I32, I64, UI8, QI8, QUI8, QI16, TFL_Quint8]>:$output
+    TFL_TensorOf<[F32, I8, I16, I32, I64, UI8, UI32, QI8, QUI8, QI16, TFL_Quint8]>:$output
   );
 
   let hasVerifier = 1;
@@ -2561,7 +2773,7 @@ def TFL_PackOp : TFL_Op<"pack", [
 def TFL_PadOp : TFL_Op<"pad", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultsScale,
     TFL_OperandHasRankAtMost<0, 5>,
     TFL_OperandHasRank<1, 2>,
@@ -2597,20 +2809,22 @@ def TFL_PadOp : TFL_Op<"pad", [
     ```
   }];
 
-  let arguments = (ins TFL_TensorOf<[F32, I32, I64, QI8, QUI8, TFL_Quint8, QI16]>:$input,
+  let arguments = (ins TFL_TensorOf<[F32, I1, I32, I64, QI8, QUI8, TFL_Quint8, QI16]>:$input,
     TFL_I32OrI64Tensor:$padding);
 
-  let results = (outs TFL_TensorOf<[F32, I32, I64, QI8, QUI8, TFL_Quint8, QI16]>:$output);
+  let results = (outs TFL_TensorOf<[F32, I1, I32, I64, QI8, QUI8, TFL_Quint8, QI16]>:$output);
 
   let hasOptions = 1;
 
   let hasFolder = 1;
+
+  let hasCanonicalizer = 1;
 }
 
 def TFL_PadV2Op : TFL_Op<"padv2", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale,
     TFL_OperandHasRankAtMost<0, 5>,
@@ -2652,11 +2866,11 @@ def TFL_PadV2Op : TFL_Op<"padv2", [
   }];
 
   let arguments = (
-    ins TFL_TensorOf<[F32, I32, I64, UI8, QI8, QUI8, TFL_Quint8]>:$input,
+    ins TFL_TensorOf<[F32, I1, I32, I64, UI8, QI8, QUI8, TFL_Quint8]>:$input,
     TFL_I32OrI64Tensor:$padding,
-    TFL_TensorOf<[F32, I32, I64, UI8, QI8, QUI8, TFL_Quint8]>:$constant_values);
+    TFL_TensorOf<[F32, I1, I32, I64, UI8, QI8, QUI8, TFL_Quint8]>:$constant_values);
 
-  let results = (outs TFL_TensorOf<[F32, I32, I64, UI8, QI8, QUI8, TFL_Quint8]>:$output);
+  let results = (outs TFL_TensorOf<[F32, I1, I32, I64, UI8, QI8, QUI8, TFL_Quint8]>:$output);
 
   let hasOptions = 1;
 
@@ -2693,7 +2907,7 @@ def TFL_PolyCallOp : Op<TFL_Dialect, "poly_call", [
 
 def TFL_PowOp : TFL_Op<"pow", [
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 4>]> {
   let summary = "Power operator";
 
@@ -2709,6 +2923,8 @@ def TFL_PowOp : TFL_Op<"pow", [
 
   let hasCustomAssemblyFormat = 1;
 
+  let hasFolder = 1;
+
   let extraClassDefinition = [{
     ParseResult $cppClass::parse(OpAsmParser &parser, OperationState &result) {
       return parseOneResultSameOperandTypeOp(parser, result);
@@ -2722,7 +2938,7 @@ def TFL_PowOp : TFL_Op<"pow", [
 }
 
 def TFL_PReluOp : TFL_Op<"prelu", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     ResultsBroadcastableShape,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1], 4>,
@@ -2757,7 +2973,7 @@ def TFL_PReluOp : TFL_Op<"prelu", [
 
 def TFL_RankOp: TFL_Op<"rank", [
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Rank operator.";
   let description = [{
     Returns the rank of a tensor.
@@ -2773,7 +2989,7 @@ def TFL_RankOp: TFL_Op<"rank", [
 def TFL_ReluOp: TFL_Op<"relu", [
     PredOpTrait<"x and y must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultShape]> {
   let summary = "Relu operator";
@@ -2786,6 +3002,8 @@ def TFL_ReluOp: TFL_Op<"relu", [
   let arguments = (ins TFL_TensorOf<[F32, QUI8, QI8, QI16]>:$x);
 
   let results = (outs TFL_TensorOf<[F32, QUI8, QI8, QI16]>:$y);
+
+  let hasFolder = 1;
 
   // This builder doesn't work with quantized type, so it can only be used by
   // non-quantization tablegen patterns. Currently, it is used by the
@@ -2802,7 +3020,7 @@ def TFL_ReluOp: TFL_Op<"relu", [
 def TFL_Relu6Op: TFL_Op<"relu6", [
     PredOpTrait<"x and y must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultShape]> {
   let summary = "Relu6 operator";
@@ -2828,10 +3046,38 @@ def TFL_Relu6Op: TFL_Op<"relu6", [
   ];
 }
 
+def TFL_Relu0To1Op: TFL_Op<"relu_0_to_1", [
+    PredOpTrait<"x and y must have same element type",
+      TFL_TCresVTEtIsSameAsOp<0, 0>>,
+    Pure,
+    QuantizableResult,
+    SameOperandsAndResultShape]> {
+  let summary = "Relu0To1 operator";
+
+  let description = [{
+    Element-wise Relu0To1 operator
+      x -> max(0, min(1, x))
+  }];
+
+  let arguments = (ins TFL_TensorOf<[F32, QUI8, QI8]>:$x);
+
+  let results = (outs TFL_TensorOf<[F32, QUI8, QI8]>:$y);
+
+  // This builder doesn't work with quantized type, so it can only be used by
+  // non-quantization tablegen patterns.
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(input.getType());
+    }]>
+  ];
+}
+
 def TFL_Relu1Op: TFL_Op<"relu_n1_to_1", [
     PredOpTrait<"x and y must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultShape]> {
   let summary = "Relu1 operator";
@@ -2859,7 +3105,7 @@ def TFL_Relu1Op: TFL_Op<"relu_n1_to_1", [
 
 def TFL_ReshapeOp: TFL_Op<"reshape", [
     QuantizableResult,
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultsScale,
     DeclareOpInterfaceMethods<InferTypeOpInterface>]> {
   let summary = "Reshape operator";
@@ -2880,13 +3126,15 @@ def TFL_ReshapeOp: TFL_Op<"reshape", [
 
   let extraClassDeclaration = [{
     static bool isCompatibleReturnTypes(TypeRange l, TypeRange r);
+    // Quantized axes are verified in the Verify function.
+    bool RequiredSameQuantizedAxes() { return false; }
   }];
 }
 
 def TFL_ReverseSequenceOp : TFL_Op<"reverse_sequence", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     TFL_OperandHasRank<1, 1>]> {
   let summary = "Reverses variable length slices.";
@@ -2919,7 +3167,7 @@ slice `i`, with the first `seq_lengths[i]` slices along dimension
   let hasOptions = 1;
 }
 
-def TFL_RsqrtOp: TFL_Op<"rsqrt", [NoSideEffect,
+def TFL_RsqrtOp: TFL_Op<"rsqrt", [Pure,
                                   QuantizableResult,
                                   TFL_SameFirstOperandAndFirstResultElementType,
                                   SameOperandsAndResultShape]> {
@@ -2934,11 +3182,21 @@ def TFL_RsqrtOp: TFL_Op<"rsqrt", [NoSideEffect,
   let results = (outs TFL_TensorOf<[F32, QI8, QI16]>:$y);
 
   let hasFolder = 1;
+
+  // This builder doesn't work with quantized type, so it can only be used by
+  // non-quantization tablegen patterns.
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(input.getType());
+    }]>
+  ];
 }
 
 def TFL_ShapeOp: TFL_Op<"shape", [
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Shape operator";
 
   let description = [{
@@ -2950,7 +3208,7 @@ def TFL_ShapeOp: TFL_Op<"shape", [
   let results = (outs TFL_TensorOf<[I32, I64]>:$output);
 
   DerivedTypeAttr out_type = DerivedTypeAttr<[{
-    return getResult().getType().cast<TensorType>().getElementType();
+    return llvm::cast<TensorType>(getResult().getType()).getElementType();
   }]>;
 
   let hasOptions = 1;
@@ -2959,7 +3217,7 @@ def TFL_ShapeOp: TFL_Op<"shape", [
 }
 
 def TFL_RangeOp: TFL_Op<"range", [
-    NoSideEffect,
+    Pure,
     TFL_OperandHasRank<0, 0>,
     TFL_OperandHasRank<1, 0>,
     TFL_OperandHasRank<2, 0>,
@@ -2974,11 +3232,11 @@ def TFL_RangeOp: TFL_Op<"range", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[I32, F32]>:$start,
-    TFL_TensorOf<[I32, F32]>:$limit,
-    TFL_TensorOf<[I32, F32]>:$delta);
+    TFL_TensorOf<[I32, F32, I64]>:$start,
+    TFL_TensorOf<[I32, F32, I64]>:$limit,
+    TFL_TensorOf<[I32, F32, I64]>:$delta);
 
-  let results = (outs TFL_TensorOf<[I32, F32]>:$result);
+  let results = (outs TFL_TensorOf<[I32, F32, I64]>:$result);
 
   let hasFolder = 1;
 }
@@ -2986,7 +3244,7 @@ def TFL_RangeOp: TFL_Op<"range", [
 def TFL_ReverseV2Op: TFL_Op<"reverse_v2", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     TFL_OperandHasRank<1, 1>]> {
   let summary = "ReverseV2 Operator";
@@ -3008,6 +3266,8 @@ def TFL_ReverseV2Op: TFL_Op<"reverse_v2", [
       TODO: Add support for multiple elements.
   }];
 
+  let hasFolder = 1;
+
   let arguments = (
     ins
     TFL_TensorOf<[F32, UI8, I16, I32, I64, QI16, QUI8, QI8, TFL_Quint8, I1]>:$input,
@@ -3021,7 +3281,7 @@ def TFL_ReverseV2Op: TFL_Op<"reverse_v2", [
 // Select has many instances in TF models where one or more of its operands
 // are unranked. Therefore, we skip adding shape constraints here.
 def TFL_SelectOp : TFL_Op<"select", [
-  NoSideEffect,
+  Pure,
   SameOperandsAndResultsScale,
   QuantizableResult,
   PredOpTrait<"operands have same element type", TFL_TCopVTEtAreSameAt<1, 2>>,
@@ -3039,11 +3299,13 @@ def TFL_SelectOp : TFL_Op<"select", [
 
   let arguments = (ins
     TFL_BoolTensor:$condition,
-    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, QI8, QUI8, QI16, TFL_Quint8]>:$x,
-    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, QI8, QUI8, QI16, TFL_Quint8]>:$y);
+    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, UI32, QI8, QUI8, QI16, TFL_Quint8]>:$x,
+    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, UI32, QI8, QUI8, QI16, TFL_Quint8]>:$y);
 
   let results = (outs
-    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, QI8, QUI8, QI16, TFL_Quint8]>:$output);
+    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, UI32, QI8, QUI8, QI16, TFL_Quint8]>:$output);
+
+  let hasFolder = 1;
 
   // TODO(jpienaar): autogenerate this.
   let builders = [
@@ -3059,7 +3321,7 @@ def TFL_SelectOp : TFL_Op<"select", [
 
 def TFL_SelectV2Op : TFL_Op<"select_v2", [
     ResultsBroadcastableShape,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale,
     TFL_OperandsHaveSameShapesOrBroadcastableShape<[0, 1, 2], 5>,
@@ -3078,11 +3340,11 @@ def TFL_SelectV2Op : TFL_Op<"select_v2", [
 
   let arguments = (ins
     TFL_BoolTensor:$condition,
-    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, QI8, QUI8, QI16, TFL_Quint8]>:$x,
-    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, QI8, QUI8, QI16, TFL_Quint8]>:$y);
+    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, UI32, QI8, QUI8, QI16, TFL_Quint8]>:$x,
+    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, UI32, QI8, QUI8, QI16, TFL_Quint8]>:$y);
 
   let results = (outs
-    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, QI8, QUI8, QI16, TFL_Quint8]>:$output);
+    TFL_TensorOf<[F32, I1, I8, I16, I32, I64, UI32, QI8, QUI8, QI16, TFL_Quint8]>:$output);
 
   let builders = [
     OpBuilder<(ins "Value":$cond, "Value":$x, "Value":$y),
@@ -3094,9 +3356,8 @@ def TFL_SelectV2Op : TFL_Op<"select_v2", [
 }
 
 def TFL_SinOp: TFL_Op<"sin", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    TF_SameOperandsAndResultTypeResolveRef]> {
   let summary = "Sine operator";
 
   let description = [{
@@ -3108,10 +3369,17 @@ def TFL_SinOp: TFL_Op<"sin", [
   let results = (outs TFL_FpTensor:$y);
 
   let hasFolder = 1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_SoftmaxOp : TFL_Op<"softmax", [
-    NoSideEffect,
+    Pure,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
     TFL_OperandHasRankAtLeast<0, 1>,
@@ -3124,7 +3392,7 @@ def TFL_SoftmaxOp : TFL_Op<"softmax", [
   let description = [{
     Computes element-wise softmax activations with the following formula
 
-      exp(input) / tf.reduce_sum(exp(input * beta), dim)
+      exp(input * beta) / tf.reduce_sum(exp(input * beta), dim)
   }];
 
   let arguments = (
@@ -3140,36 +3408,53 @@ def TFL_SoftmaxOp : TFL_Op<"softmax", [
   // FixedOutputRangeInterface:
   quant::UniformQuantizedType GetFixedOutputRange(
       bool is_signed, int bit_width) {
-    auto result_type = output().getType();
+    if (bit_width != 8 && bit_width != 16) { return nullptr; }
+    auto result_type = getOutput().getType();
     // zero_point = 0
     // scale = 1. / (max_value + 1)
-    return quant::GetFixedOutputRange(is_signed, bit_width, result_type,
-        /*scale=*/1.0 / 256, /*zero_point=*/-128);
+    return mlir::TFL::GetFixedOutputRange(is_signed, bit_width, result_type,
+        /*scale=*/1.0 / (bit_width == 8 ? (1<<(bit_width)) : (1<<(bit_width-1))),
+        /*zero_point=*/bit_width == 8 ? -(1<<(bit_width-1)): 0);
   }
   }];
 }
 
 def TFL_SqrtOp: TFL_Op<"sqrt", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    QuantizableResult,
+    TFL_SameFirstOperandAndFirstResultElementType,
+    SameOperandsAndResultShape]> {
   let summary = "Square root operator";
 
   let description = [{
     Computes element-wise Square root of input
   }];
 
-  let arguments = (ins TFL_FpTensor:$x);
+  let arguments = (ins TFL_TensorOf<[F32, QI8, QI16]>:$x);
 
-  let results = (outs TFL_FpTensor:$y);
+  let results = (outs TFL_TensorOf<[F32, QI8, QI16]>:$y);
 
   let hasFolder = 1;
+
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(input.getType());
+    }]>
+  ];
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_SquareOp: TFL_Op<"square", [
-    NoSideEffect,
-    SameOperandsAndResultShape,
-    SameOperandsAndResultType]> {
+    Pure,
+    TF_SameOperandsAndResultTypeResolveRef]> {
   let summary = "Square operator";
 
   let description = [{
@@ -3183,6 +3468,13 @@ def TFL_SquareOp: TFL_Op<"square", [
   let hasOptions = 0b1;
 
   let hasFolder = 1;
+
+  let extraClassDeclaration = [{
+    // Returns whether the return types are compatible.
+    static bool isCompatibleReturnTypes(TypeRange l, TypeRange r) {
+      return TF::ArraysAreCastCompatible(l, r);
+    }
+  }];
 }
 
 def TFL_SubOp : TFL_Op<"sub", [
@@ -3190,7 +3482,7 @@ def TFL_SubOp : TFL_Op<"sub", [
     BinaryOpSameElementTypeConstraint,
     TFL_RuntimePredOpTrait<"Operands do not have valid shapes",
       CPred<"TFL::VerifySubOpShapeConstraints(llvm::cast<SubOp>($_op))">>,
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     DeclareOpInterfaceMethods<TFL_ArithmeticCount>]> {
   let summary = "Subtraction operator";
@@ -3230,7 +3522,7 @@ def TFL_SquaredDifferenceOp : TFL_Op<"squared_difference", [
     TFL_SameFirstOperandAndFirstResultElementType,
     ResultsBroadcastableShape,
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Squared difference operator";
 
   let description = [{
@@ -3258,7 +3550,7 @@ def TFL_SquaredDifferenceOp : TFL_Op<"squared_difference", [
 }
 
 def TFL_TanhOp: TFL_Op<"tanh", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultShape,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
@@ -3290,18 +3582,20 @@ def TFL_TanhOp: TFL_Op<"tanh", [
   // FixedOutputRangeInterface:
   quant::UniformQuantizedType GetFixedOutputRange(
       bool is_signed, int bit_width) {
-    auto result_type = output().getType();
+    auto result_type = getOutput().getType();
     // central_value = min_value / 2 + (max_value - 1) / 2 + 1
     // zero_point = central_value
     // scale = 1. / (central_value - min_value)
-    return quant::GetFixedOutputRange(is_signed, bit_width, result_type,
-        /*scale=*/1.0 / 128, /*zero_point=*/0);
+    return mlir::TFL::GetFixedOutputRange(is_signed, bit_width, result_type,
+        /*scale=*/1.0 / (1<<(bit_width-1)), /*zero_point=*/0);
   }
   }];
+
+  let hasFolder = 1;
 }
 
 def TFL_TileOp: TFL_Op<"tile", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultsScale,
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
@@ -3332,7 +3626,7 @@ def TFL_TileOp: TFL_Op<"tile", [
 // TODO(jpienaar): Check that k is less or equal the internal dimension
 def TFL_TopKV2Op: TFL_Op<"topk_v2", [
     QuantizableResult,
-    NoSideEffect,
+    Pure,
     TFL_OperandHasRankAtLeast<0, 1>,
     TFL_OperandHasRank<1, 0>,
     PredOpTrait<"result and input element type match",
@@ -3349,12 +3643,12 @@ def TFL_TopKV2Op: TFL_Op<"topk_v2", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I8, I32, I64, UI8, QI8, QUI8]>:$input,
-    TFL_I32Tensor:$k);
+    TFL_TensorOf<[F32, I8, I16, I32, I64, UI8, QI8, QUI8]>:$input,
+    TFL_TensorOf<[I16, I32]>:$k);
 
   let results = (outs
-    TFL_TensorOf<[F32, I8, I32, I64, UI8, QI8, QUI8]>:$values,
-    TFL_I32Tensor:$indices);
+    TFL_TensorOf<[F32, I8, I16, I32, I64, UI8, QI8, QUI8]>:$values,
+    TFL_TensorOf<[I16, I32]>:$indices);
 
   let builders = [
     OpBuilder<(ins "Value":$input, "Value":$k),
@@ -3364,9 +3658,9 @@ def TFL_TopKV2Op: TFL_Op<"topk_v2", [
 }
 
 def TFL_TransposeOp : TFL_Op<"transpose", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
-    TFL_OperandHasRankAtMost<0, 5>,
+    TFL_TransposeOperandHasEffectiveRankAtMost<0, 6>,
     TFL_OperandHasRank<1, 1>,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
@@ -3378,17 +3672,19 @@ def TFL_TransposeOp : TFL_Op<"transpose", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[I32, F32, I8, UI8, QI8, QUI8, TFL_Quint8, I1, I64, QI16]>:$input,
+    TFL_TensorOf<[I32, F32, I8, UI8, QI8, QUI8, TFL_I4, QI4, TFL_Quint8, I1, I64, QI16]>:$input,
     TFL_TensorOf<[I32]>:$perm
   );
 
   let results = (outs
-    TFL_TensorOf<[I32, F32, I8, UI8, QI8, QUI8, TFL_Quint8, I1, I64, QI16]>:$output
+    TFL_TensorOf<[I32, F32, I8, UI8, QI8, QUI8, TFL_I4, QI4, TFL_Quint8, I1, I64, QI16]>:$output
   );
 
   let hasVerifier = 1;
 
   let hasFolder = 1;
+
+  let hasCanonicalizer = 1;
 
   let builders = [
     OpBuilder<(ins "Value":$input, "Value":$perm),
@@ -3402,7 +3698,7 @@ def TFL_TransposeOp : TFL_Op<"transpose", [
 }
 
 def TFL_UnpackOp : TFL_Op<"unpack", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultElementType,
     SameOperandsAndResultsScale,
@@ -3427,14 +3723,14 @@ def TFL_UnpackOp : TFL_Op<"unpack", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I1, I8, UI8, I32, QI8, QUI8, I16, QI16]>:$input,
+    TFL_TensorOf<[F32, F16, BF16, I1, I8, UI8, I32, QI8, QUI8, I16, QI16]>:$input,
 
     ConfinedAttr<I32Attr, [IntNonNegative]>:$num,
     I32Attr:$axis
   );
 
   let results = (outs
-    TFL_VariadicTensorOf<[F32, I1, I8, UI8, I32, QI8, QUI8, I16, QI16]>:$outputs
+    TFL_VariadicTensorOf<[F32, F16, BF16, I1, I8, UI8, I32, QI8, QUI8, I16, QI16]>:$outputs
   );
 
   let extraClassDeclaration = [{
@@ -3445,10 +3741,9 @@ def TFL_UnpackOp : TFL_Op<"unpack", [
 }
 
 def TFL_ZerosLikeOp: TFL_Op<"zeros_like", [
-    PredOpTrait<"input and output must have same element type",
-      TFL_TCresVTEtIsSameAsOp<0, 0>>,
-    SameOperandsAndResultShape,
-    NoSideEffect]> {
+    Pure,
+    SameOperandsAndResultType
+    ]> {
   let summary = "ZerosLike operator";
 
   let description = [{
@@ -3463,7 +3758,7 @@ def TFL_ZerosLikeOp: TFL_Op<"zeros_like", [
 }
 
 def TFL_BatchToSpaceNdOp: TFL_Op<"batch_to_space_nd", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultsScale,
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
@@ -3479,18 +3774,18 @@ def TFL_BatchToSpaceNdOp: TFL_Op<"batch_to_space_nd", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I8, I32, I64, UI8, QI8, QUI8]>:$input,
+    TFL_TensorOf<[F32, I8, I32, I64, UI8, QI8, QUI8, QI16]>:$input,
     TFL_TensorOf<[I32]>:$block_shape,
     TFL_TensorOf<[I32]>:$indices
   );
 
   let results = (outs
-    TFL_TensorOf<[F32, I16, I32, I64, UI8, QI8, QUI8]>:$output
+    TFL_TensorOf<[F32, I16, I32, I64, UI8, QI8, QUI8, QI16]>:$output
   );
 }
 
 def TFL_SpaceToBatchNdOp: TFL_Op<"space_to_batch_nd", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale,
     TFL_OperandHasRankRange<0, 3, 4>,
@@ -3504,18 +3799,18 @@ def TFL_SpaceToBatchNdOp: TFL_Op<"space_to_batch_nd", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I32, I64, QI8, QUI8, TFL_Quint8]>:$input,
+    TFL_TensorOf<[F32, I32, I64, QI8, QUI8, TFL_Quint8, QI16]>:$input,
     TFL_I32Tensor:$block_shape,
     TFL_I32Tensor:$paddings
   );
 
   let results = (outs
-    TFL_TensorOf<[F32, I32, I64, QI8, QUI8, TFL_Quint8]>:$output
+    TFL_TensorOf<[F32, I32, I64, QI8, QUI8, TFL_Quint8, QI16]>:$output
   );
 }
 
 def TFL_SpaceToDepthOp: TFL_Op<"space_to_depth", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale,
     PredOpTrait<"input and output must have same element type",
@@ -3544,7 +3839,7 @@ def TFL_SpaceToDepthOp: TFL_Op<"space_to_depth", [
 }
 
 def TFL_DepthToSpaceOp: TFL_Op<"depth_to_space", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale,
     PredOpTrait<"input and output must have same element type",
@@ -3575,7 +3870,7 @@ def TFL_DepthToSpaceOp: TFL_Op<"depth_to_space", [
 }
 
 def TFL_SplitOp : TFL_Op<"split", [
-    NoSideEffect,
+    Pure,
     TFL_Operand0DOr1ElementTensor<0>,
     QuantizableResult,
     SameOperandsAndResultsScale]> {
@@ -3603,7 +3898,7 @@ def TFL_SplitOp : TFL_Op<"split", [
 }
 
 def TFL_SplitVOp : TFL_Op<"split_v", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     SameOperandsAndResultsScale]> {
   let summary = "Splits a tensor into `num_split` tensors along one dimension.";
@@ -3631,7 +3926,7 @@ def TFL_SplitVOp : TFL_Op<"split_v", [
 }
 
 def TFL_ResizeBilinearOp: TFL_Op<"resize_bilinear", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
@@ -3648,7 +3943,7 @@ def TFL_ResizeBilinearOp: TFL_Op<"resize_bilinear", [
     TFL_TensorOf<[F32, TFL_Quint8, QUI8, QI8, QI16]>:$input,
     TFL_I32Tensor:$size,
     BoolAttr:$align_corners,
-    DefaultValuedAttr<BoolAttr, "false">:$half_pixel_centers
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$half_pixel_centers
   );
 
   let results = (outs
@@ -3659,7 +3954,7 @@ def TFL_ResizeBilinearOp: TFL_Op<"resize_bilinear", [
 }
 
 def TFL_ResizeNearestNeighborOp : TFL_Op<"resize_nearest_neighbor", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
@@ -3676,7 +3971,7 @@ def TFL_ResizeNearestNeighborOp : TFL_Op<"resize_nearest_neighbor", [
     TFL_TensorOf<[F32, TFL_Quint8, QUI8, QI8, QI16]>:$input,
     TFL_I32Tensor:$size,
     BoolAttr:$align_corners,
-    DefaultValuedAttr<BoolAttr, "false">:$half_pixel_centers
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$half_pixel_centers
   );
 
   let results = (outs
@@ -3687,7 +3982,7 @@ def TFL_ResizeNearestNeighborOp : TFL_Op<"resize_nearest_neighbor", [
 }
 
 def TFL_SparseToDenseOp : TFL_Op<"sparse_to_dense", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     PredOpTrait<"sparse_values and dense must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 2>>,
@@ -3698,9 +3993,9 @@ def TFL_SparseToDenseOp : TFL_Op<"sparse_to_dense", [
     TFL_OperandHasRankAtMost<2, 1>,
     PredOpTrait<"the first operand should have a rank <= 2, when its rank is 2 and has static shape, the second dim should be <= 4",
       Or<[TFL_OperandIsUnrankedPred<0>,
-          CPred<"$_op.getOperand(0).getType().cast<ShapedType>().getRank() <= 1">,
-          CPred<"$_op.getOperand(0).getType().cast<ShapedType>().getRank() == 2 && !$_op.getOperand(0).getType().cast<ShapedType>().hasStaticShape()">,
-          CPred<"$_op.getOperand(0).getType().cast<ShapedType>().getRank() == 2 && $_op.getOperand(0).getType().cast<ShapedType>().getShape()[1] <= 4">]>>]> {
+          CPred<"llvm::cast<ShapedType>($_op.getOperand(0).getType()).getRank() <= 1">,
+          CPred<"llvm::cast<ShapedType>($_op.getOperand(0).getType()).getRank() == 2 && !llvm::cast<ShapedType>($_op.getOperand(0).getType()).hasStaticShape()">,
+          CPred<"llvm::cast<ShapedType>($_op.getOperand(0).getType()).getRank() == 2 && llvm::cast<ShapedType>($_op.getOperand(0).getType()).getShape()[1] <= 4">]>>]> {
   let summary = "Converts a sparse representation into a dense tensor.";
 
   let description = [{
@@ -3738,12 +4033,13 @@ are checked during execution.
 }
 
 def TFL_StridedSliceOp: TFL_Op<"strided_slice", [
-    NoSideEffect,
+    Pure,
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
     SameOperandsAndResultsScale,
-    TFL_OperandHasRankAtMost<0, 5>,
+    TFL_RuntimePredOpTrait<"input (with new_axis) must have rank at most 6",
+      CPred<"TFL::VerifyStridedSliceOpInputRankConstraints(llvm::cast<StridedSliceOp>($_op))">>,
     TFL_OperandHasRank<1, 1>,
     TFL_OperandHasRank<2, 1>,
     TFL_OperandHasRank<3, 1>
@@ -3755,7 +4051,7 @@ def TFL_StridedSliceOp: TFL_Op<"strided_slice", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I32, I64, I8, UI8, QI8, QUI8, I1, I16, QI16, TFL_Quint8, TFL_Str]>:$input,
+    TFL_TensorOf<[F32, I32, I64, I8, UI8, UI32, QI8, QUI8, I1, I16, QI16, TFL_Quint8, TFL_Str]>:$input,
     TFL_I32Tensor:$begin,
     TFL_I32Tensor:$end,
     TFL_I32Tensor:$strides,
@@ -3764,11 +4060,12 @@ def TFL_StridedSliceOp: TFL_Op<"strided_slice", [
     I32Attr:$end_mask,
     I32Attr:$ellipsis_mask,
     I32Attr:$new_axis_mask,
-    I32Attr:$shrink_axis_mask
+    I32Attr:$shrink_axis_mask,
+    BoolAttr:$offset
   );
 
   let results = (outs
-    TFL_TensorOf<[F32, I32, I64, I8, UI8, QI8, QUI8, I1, I16, QI16, TFL_Quint8, TFL_Str]>:$output
+    TFL_TensorOf<[F32, I32, I64, I8, UI8, UI32, QI8, QUI8, I1, I16, QI16, TFL_Quint8, TFL_Str]>:$output
   );
 
   // TFLite kernel only supports up to 5D input including added axis.
@@ -3784,7 +4081,7 @@ def TFL_StridedSliceOp: TFL_Op<"strided_slice", [
 // after the TF -> TFL legalization pass is done.
 // LINT.IfChange
 def TFL_CastOp : TFL_Op<"cast", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultShape]> {
   let summary = "Cast operator";
 
@@ -3793,10 +4090,10 @@ def TFL_CastOp : TFL_Op<"cast", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I1, I16, UI16, I32, UI32, I64, TFL_Quint8, UI8, I8, Complex<F<32>>]>:$input
+    TFL_TensorOf<[F16, BF16, F32, F64, I1, TFL_I2, TFL_I4, UI<4>, I16, UI16, I32, UI32, I64, TFL_Quint8, UI8, I8, Complex<F<32>>]>:$input
   );
 
-  let results = (outs TFL_TensorOf<[F32, I1, I16, UI16, I32, UI32, I64, TFL_Quint8, UI8, I8, Complex<F<32>>]>:$output);
+  let results = (outs TFL_TensorOf<[F16, BF16, F32, F64, I1, TFL_I2, TFL_I4, UI<4>, I16, UI16, I32, UI32, I64, TFL_Quint8, UI8, I8, Complex<F<32>>]>:$output);
 
   // TFLite's cast op does not utilize CastOptions, instead derives types
   // from the TfLiteTensors.
@@ -3804,12 +4101,12 @@ def TFL_CastOp : TFL_Op<"cast", [
 
   let hasFolder = 1;
 }
-// LINT.ThenChange(//tensorflow/compiler/mlir/lite/transforms/while_loop_outline.cc)
+// LINT.ThenChange(//tensorflow/compiler/mlir/lite/transforms/tf_legalizations/while_loop_outline_pass.cc)
 
 def TFL_MirrorPadOp: TFL_Op<"mirror_pad", [
                      SameOperandsAndResultsScale,
                      QuantizableResult,
-                     NoSideEffect,
+                     Pure,
                      TFL_OperandHasRank<1, 2>]> {
   let summary = "MirrorPad Operator. Pads a tensor with mirrored values.";
 
@@ -3832,13 +4129,13 @@ def TFL_MirrorPadOp: TFL_Op<"mirror_pad", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I32, I64, I8, UI8, QI8, QUI8]>:$input,
+    TFL_TensorOf<[F32, I32, I64, I8, UI8, QI8, QUI8, QI16]>:$input,
     TFL_TensorOf<[I32, I64]>:$pad,
     TFL_MirrorPaddingAttr:$mode
   );
 
   let results = (outs
-    TFL_TensorOf<[F32, I32, I64, I8, UI8, QI8, QUI8]>:$output
+    TFL_TensorOf<[F32, I32, I64, I8, UI8, QI8, QUI8, QI16]>:$output
   );
 
   let hasOptions = 1;
@@ -3847,7 +4144,7 @@ def TFL_MirrorPadOp: TFL_Op<"mirror_pad", [
 def TFL_UniqueOp: TFL_Op<"unique", [
     TFL_OperandHasRank<0, 1>,
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Unique Op.";
 
   let description = [{
@@ -3867,18 +4164,19 @@ value of `input` in the unique output `output`. In other words:
   );
 
   DerivedTFLiteTypeAttr idx_out_type = DerivedTFLiteTypeAttr<[{
-    return getResult(1).getType().cast<TensorType>().getElementType().
-        cast<IntegerType>().getWidth() > 32 ? tflite::TensorType_INT64 :
+    return llvm::cast<IntegerType>(llvm::cast<TensorType>(
+        getResult(1).getType()).getElementType()).getWidth() > 32 ?
+            tflite::TensorType_INT64 :
             tflite::TensorType_INT32;
     }], [{
-      TypeAttr::get(getResult(1).getType().cast<TensorType>().getElementType())
+      TypeAttr::get(llvm::cast<TensorType>(getResult(1).getType()).getElementType())
     }]>;
 
   let hasOptions = 1;
 }
 
 def TFL_GeluOp: TFL_Op<"gelu", [
-    NoSideEffect,
+    Pure,
     SameOperandsAndResultShape,
     QuantizableResult,
     PredOpTrait<"input and output must have same element type",
@@ -3890,7 +4188,7 @@ def TFL_GeluOp: TFL_Op<"gelu", [
 
   let arguments = (ins
     TFL_TensorOf<[F32, QI8, QUI8]>:$input,
-    DefaultValuedAttr<BoolAttr, "false">:$approximate
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$approximate
   );
 
   let results = (outs TFL_TensorOf<[F32, QI8, QUI8]>:$output);
@@ -3899,7 +4197,9 @@ def TFL_GeluOp: TFL_Op<"gelu", [
 }
 
 def TFL_DynamicUpdateSliceOp: TFL_Op<"dynamic_update_slice", [
-    NoSideEffect,
+    Pure,
+    QuantizableResult,
+    SameOperandsAndResultsScale,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
   let summary = "DynamicUpdateSlice.";
@@ -3913,19 +4213,89 @@ def TFL_DynamicUpdateSliceOp: TFL_Op<"dynamic_update_slice", [
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[I1, I8, I32, I64, F32]>:$operand,
-    TFL_TensorOf<[I1, I8, I32, I64, F32]>:$update,
-    TFL_I32Tensor:$start_indices
+    TFL_TensorOf<[I1, TFL_I4, QI4, QI8, I8, I16, I32, I64, F32, F16]>:$operand,
+    TFL_TensorOf<[I1, TFL_I4, QI4, QI8, I8, I16, I32, I64, F32, F16]>:$update,
+    TFL_I32OrI64Tensor:$start_indices
   );
 
   let results = (
-    outs TFL_TensorOf<[I1, I8, I32, I64, F32]>:$output);
+    outs TFL_TensorOf<[I1, TFL_I4, QI4, QI8, I8, I16, I32, I64, F32, F16]>:$output);
+
+  let extraClassDeclaration = [{
+    // Quantized axes are verified in the Verify function.
+    bool RequiredSameQuantizedAxes() { return false; }
+  }];
+
+  let hasFolder = 1;
+}
+
+def TFL_BitcastOp : TFL_Op<"bitcast", [Pure]> {
+  let summary = "Bitcast operator";
+
+  let description = [{
+    Bitcasts a tensor from one type to another.
+  }];
+
+  let arguments = (ins AnyTensor:$input);
+
+  let results = (outs AnyTensor:$output);
+
+  // TFLite's bitcast bitop does not utilize options, instead derives types
+  // from the TfLiteTensors.
+  let hasOptions = 0;
+
+  let hasFolder = 1;
+
+  let hasVerifier = 1;
+}
+
+def TFL_BitwiseXorOp : TFL_Op<"bitwise_xor", [
+    ResultsBroadcastableShape,
+    Commutative,
+    SameOperandsAndResultElementType,
+    Pure]> {
+  let summary = "Bitwise Xor operator";
+
+  let description = [{
+    Elementwise computes the bitwise XOR of `lhs` and `rhs`.
+  }];
+
+  let arguments = (ins
+    TFL_TensorOf<[I8, UI8, I16, UI16, I32, UI32]>:$lhs,
+    TFL_TensorOf<[I8, UI8, I16, UI16, I32, UI32]>:$rhs
+  );
+
+  let results = (outs
+    TFL_TensorOf<[I8, UI8, I16, UI16, I32, UI32]>:$output
+  );
+
+  let hasFolder = 1;
+}
+
+def TFL_RightShiftOp : TFL_Op<"right_shift", [
+    SameOperandsAndResultElementType,
+    Pure]> {
+  let summary = "Right Shift operator";
+
+  let description = [{
+    Elementwise computes the bitwise right-shift of `lhs` by `rhs`.
+  }];
+
+  let arguments = (ins
+    TFL_TensorOf<[I8, UI8, I16, UI16, I32, UI32]>:$lhs,
+    TFL_TensorOf<[I8, UI8, I16, UI16, I32, UI32]>:$rhs
+  );
+
+  let results = (outs
+    TFL_TensorOf<[I8, UI8, I16, UI16, I32, UI32]>:$output
+  );
 }
 
 //===----------------------------------------------------------------------===//
 // Quantization ops.
 //===----------------------------------------------------------------------===//
-def TFL_DequantizeOp: TFL_Op<"dequantize", []> {
+
+def TFL_DequantizeOp: TFL_Op<"dequantize", [NoMemoryEffect]> {
   let summary = "Dequantize operator";
 
   let description = [{
@@ -3933,13 +4303,26 @@ def TFL_DequantizeOp: TFL_Op<"dequantize", []> {
     quantization parameters.
   }];
 
-  let arguments = (ins TFL_TensorOf<[QI8, QUI8, QI16, F16]>:$input);
+  let arguments = (ins TFL_TensorOf<[QI2, QI4, QUI4, QI8, QUI8, QI16, F16]>:$input);
 
   let results = (outs TFL_FpTensor:$output);
+
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(mlir::cast<TensorType>(input.getType()).hasRank() ?
+         static_cast<TensorType>(RankedTensorType::get(
+           mlir::cast<TensorType>(input.getType()).getShape(),
+           $_builder.getF32Type())) :
+         static_cast<TensorType>(
+          UnrankedTensorType::get($_builder.getF32Type())));
+    }]>
+  ];
 }
 
 def TFL_FakeQuantOp : TFL_Op<"fake_quant", [
-    NoSideEffect,
+    Pure,
     QuantizableResult]> {
   let summary = "FakeQuant operator";
 
@@ -3968,7 +4351,7 @@ def TFL_FakeQuantOp : TFL_Op<"fake_quant", [
 
 // TODO(b/200841823): consider adding TFL_RuntimeVerification trait.
 def TFL_QConstOp : Op<TFL_Dialect, "pseudo_qconst", [
-    NoSideEffect,
+    Pure,
     FirstAttrDerivedResultType]> {
   let summary = "Quantized constant pseudo op";
 
@@ -3983,7 +4366,7 @@ def TFL_QConstOp : Op<TFL_Dialect, "pseudo_qconst", [
     ElementsAttr:$value
   );
 
-  let results = (outs TFL_TensorOf<[QUI8, QI8, QI16, QUI16, TFL_Quint8]>:$output);
+  let results = (outs TFL_TensorOf<[QUI8, QI8, QUI4, QI16, QUI16, TFL_Quint8]>:$output);
 
   let builders = [
     OpBuilder<(ins "TypeAttr":$qtype, "Attribute":$value),
@@ -3996,7 +4379,7 @@ def TFL_QConstOp : Op<TFL_Dialect, "pseudo_qconst", [
 }
 
 def TFL_SparseQConstOp : Op<TFL_Dialect, "pseudo_sparse_qconst", [
-    NoSideEffect,
+    Pure,
     FirstAttrDerivedResultType,
     DeclareOpInterfaceMethods<TFL_RuntimeVerification>]> {
   let summary = "Sparse quantized constant pseudo op";
@@ -4014,7 +4397,7 @@ def TFL_SparseQConstOp : Op<TFL_Dialect, "pseudo_sparse_qconst", [
     ElementsAttr:$compressed_data
   );
 
-  let results = (outs TFL_TensorOf<[QUI8, QI8, QI16, QUI16, TFL_Quint8]>:$output);
+  let results = (outs TFL_TensorOf<[QUI8, QI8, QUI4, QI16, QUI16, TFL_Quint8]>:$output);
 
   let builders = [
     OpBuilder<(ins "TypeAttr":$qtype, "Attribute":$value,
@@ -4031,7 +4414,7 @@ def TFL_SparseQConstOp : Op<TFL_Dialect, "pseudo_sparse_qconst", [
 
 def TFL_QuantizeOp: TFL_Op<"quantize", [
     FirstAttrDerivedResultType,
-    SameOperandsAndResultShape]> {
+    SameOperandsAndResultShape, NoMemoryEffect]> {
   let summary = "Quantize operator";
 
   let description = [{
@@ -4040,15 +4423,15 @@ def TFL_QuantizeOp: TFL_Op<"quantize", [
   }];
 
   let arguments = (
-    ins TFL_TensorOf<[F32, QI8, QUI8, QI16, TFL_Quint8]>:$input,
+    ins TFL_TensorOf<[F32, QI4, QUI4, QI8, QUI8, QI16, TFL_Quint8]>:$input,
     TensorTypeAttr:$qtype
   );
 
-  let results = (outs TFL_TensorOf<[QI8, QUI8, QI16, TFL_Quint8]>:$output);
+  let results = (outs TFL_TensorOf<[QI4, QUI4, QI8, QUI8, QI16, TFL_Quint8]>:$output);
 }
 
 def TFL_DensifyOp: TFL_Op<"densify", [
-    NoSideEffect,
+    Pure,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
   let summary = "Densify operator";
@@ -4120,7 +4503,7 @@ def LstmResultConstraint : PredOpTrait<
 // This is the basic kernel type LSTM op.
 // TODO(b/142417845): Refactor this part to return its tflite node name as
 // "lstm".
-def TFL_BasicLSTMOp : TFL_Op<"basic_lstm", [NoSideEffect,
+def TFL_BasicLSTMOp : TFL_Op<"basic_lstm", [Pure,
     TFL_OperandHasRank<0, 2>,
     TFL_OperandHasRank<1, 2>,
     TFL_OperandHasRank<2, 2>,
@@ -4142,11 +4525,11 @@ def TFL_BasicLSTMOp : TFL_Op<"basic_lstm", [NoSideEffect,
 
     // Attributes
     DefaultValuedStrAttr<TFL_AFAttr, "TANH">:$fused_activation_function,
-    ConfinedAttr<DefaultValuedAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$cell_clip,
-    ConfinedAttr<DefaultValuedAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$proj_clip,
+    ConfinedAttr<DefaultValuedOptionalAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$cell_clip,
+    ConfinedAttr<DefaultValuedOptionalAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$proj_clip,
     // Since this op is the BASIC kernel only, constrain it.
     ConfinedAttr<
-      DefaultValuedAttr<TFL_LSTMKernelTypeAttr, "mlir::TFL::LSTMKernelType::BASIC">,
+      DefaultValuedOptionalAttr<TFL_LSTMKernelTypeAttr, "mlir::TFL::LSTMKernelType::BASIC">,
       [TFL_LSTMKernelTypeEqualsTo<"mlir::TFL::LSTMKernelType::BASIC">]>:$kernel_type
   );
 
@@ -4204,7 +4587,7 @@ Ba et al. 'Layer Normalization'
   }];
 
   let arguments = (
-    ins TFL_TensorOf<[F32, QI8]>:$input,
+    ins TFL_TensorOf<[F32, QI8, QI16]>:$input,
 
     // Weights
     TFL_TensorOfOrNone<[F32, QI8]>:$input_to_input_weights,
@@ -4248,11 +4631,11 @@ Ba et al. 'Layer Normalization'
 
     // Attributes
     TFL_AFAttr:$fused_activation_function,
-    ConfinedAttr<DefaultValuedAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$cell_clip,
-    ConfinedAttr<DefaultValuedAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$proj_clip,
+    ConfinedAttr<DefaultValuedOptionalAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$cell_clip,
+    ConfinedAttr<DefaultValuedOptionalAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$proj_clip,
     // Since this op is the FULL kernel only, constrain it.
     ConfinedAttr<
-      DefaultValuedAttr<TFL_LSTMKernelTypeAttr, "mlir::TFL::LSTMKernelType::FULL">,
+      DefaultValuedOptionalAttr<TFL_LSTMKernelTypeAttr, "mlir::TFL::LSTMKernelType::FULL">,
       [TFL_LSTMKernelTypeEqualsTo<"mlir::TFL::LSTMKernelType::FULL">]>:$kernel_type,
     // Used in post-training dynamic range quantization. If the value is true,
     // input activations are asymmetrically quantized.
@@ -4304,24 +4687,24 @@ def TFL_UnidirectionalSequenceLSTMOp :
            LstmProjectionWeightBiasConstraint,
            LstmCifgInputConstraint,
            LstmResultConstraint,
-           TFL_OperandHasRankAtLeast<0, 2>,    // input
-           TFL_OperandIsNoneOrHasRank<1, 2>,   // input_to_input_weights
-           TFL_OperandHasRank<2, 2>,           // input_to_forget_weights
-           TFL_OperandHasRank<3, 2>,           // input_to_cell_weights
-           TFL_OperandHasRank<4, 2>,           // input_to_output_weights
-           TFL_OperandIsNoneOrHasRank<5, 2>,   // recurrent_to_input_weights
-           TFL_OperandHasRank<6, 2>,           // recurrent_to_forget_weights
-           TFL_OperandHasRank<7, 2>,           // recurrent_to_cell_weights
-           TFL_OperandHasRank<8, 2>,           // recurrent_to_output_weights
-           TFL_OperandIsNoneOrHasRank<9, 1>,   // cell_to_input_weights
-           TFL_OperandIsNoneOrHasRank<10, 1>,  // cell_to_forget_weights
-           TFL_OperandIsNoneOrHasRank<11, 1>,  // cell_to_output_weights
-           TFL_OperandIsNoneOrHasRank<12, 1>,  // input_gate_bias
-           TFL_OperandHasRank<13, 1>,          // forget_gate_bias
-           TFL_OperandHasRank<14, 1>,          // cell_gate_bias
-           TFL_OperandHasRank<15, 1>,          // output_gate_bias
-           TFL_OperandIsNoneOrHasRank<16, 2>,  // projection_weights
-           TFL_OperandIsNoneOrHasRank<17, 1>,  // projection_bias
+           TFL_OperandHasRankAtLeast<0, 2>,       // input
+           TFL_OperandIsNoneOrHasRank<1, 2>,      // input_to_input_weights
+           TFL_OperandHasRank<2, 2>,              // input_to_forget_weights
+           TFL_OperandHasRank<3, 2>,              // input_to_cell_weights
+           TFL_OperandHasRank<4, 2>,              // input_to_output_weights
+           TFL_OperandIsNoneOrHasRankAtMost<5, 2>,// recurrent_to_input_weights
+           TFL_OperandHasRankAtMost<6, 2>,        // recurrent_to_forget_weights
+           TFL_OperandHasRankAtMost<7, 2>,        // recurrent_to_cell_weights
+           TFL_OperandHasRankAtMost<8, 2>,        // recurrent_to_output_weights
+           TFL_OperandIsNoneOrHasRank<9, 1>,      // cell_to_input_weights
+           TFL_OperandIsNoneOrHasRank<10, 1>,     // cell_to_forget_weights
+           TFL_OperandIsNoneOrHasRank<11, 1>,     // cell_to_output_weights
+           TFL_OperandIsNoneOrHasRank<12, 1>,     // input_gate_bias
+           TFL_OperandHasRank<13, 1>,             // forget_gate_bias
+           TFL_OperandHasRank<14, 1>,             // cell_gate_bias
+           TFL_OperandHasRank<15, 1>,             // output_gate_bias
+           TFL_OperandIsNoneOrHasRank<16, 2>,     // projection_weights
+           TFL_OperandIsNoneOrHasRank<17, 1>,     // projection_bias
            TFL_StatefulOp,
            DeclareOpInterfaceMethods<InferTypeOpInterface>,
            QuantizableResult,
@@ -4385,12 +4768,15 @@ def TFL_UnidirectionalSequenceLSTMOp :
 
     // Attributes
     TFL_AFAttr:$fused_activation_function,
-    ConfinedAttr<DefaultValuedAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$cell_clip,
-    ConfinedAttr<DefaultValuedAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$proj_clip,
+    ConfinedAttr<DefaultValuedOptionalAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$cell_clip,
+    ConfinedAttr<DefaultValuedOptionalAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$proj_clip,
     BoolAttr:$time_major,
     // Used in post-training dynamic range quantization. If the value is true,
     // input activations are asymmetrically quantized.
     OptionalAttr<BoolAttr>:$asymmetric_quantize_inputs,
+    // IndyLSTM optimizations (i.e. optimizations enabled because of diagonal
+    // recurrent weight matrices that are provided as vectors)
+    OptionalAttr<BoolAttr>:$diagonal_recurrent_tensors,
 
     // Types of the optional intermediate tensors, which exist for fully
     // quantized op and hold the ranges of the intermediate tensors.
@@ -4593,8 +4979,8 @@ def TFL_BidirectionalSequenceLSTMOp :
 
     // Attributes
     TFL_AFAttr:$fused_activation_function,
-    ConfinedAttr<DefaultValuedAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$cell_clip,
-    ConfinedAttr<DefaultValuedAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$proj_clip,
+    ConfinedAttr<DefaultValuedOptionalAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$cell_clip,
+    ConfinedAttr<DefaultValuedOptionalAttr<F32Attr, "0.0f">, [TFL_FloatNonNegative]>:$proj_clip,
     BoolAttr:$merge_outputs,
     BoolAttr:$time_major,
     // Used in post-training dynamic range quantization. If the value is true,
@@ -4694,7 +5080,7 @@ def TFL_UnidirectionalSequenceRNNOp : TFL_Op<"unidirectional_sequence_rnn", [
   }];
 }
 
-def TFL_WhereOp : TFL_Op<"where", [NoSideEffect]> {
+def TFL_WhereOp : TFL_Op<"where", [Pure]> {
   let summary = "Returns locations of nonzero / true values in a tensor.";
 
   let description = [{
@@ -4737,8 +5123,8 @@ def TFL_NumericVerifyOp : Op<TFL_Dialect, "NumericVerify", [
     TFL_TensorOf<[F32]>:$ref,
 
     // Attributes
-    DefaultValuedAttr<F32Attr, "0.1">:$tolerance,
-    DefaultValuedAttr<BoolAttr, "false">:$log_if_failed
+    DefaultValuedOptionalAttr<F32Attr, "0.1">:$tolerance,
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$log_if_failed
   );
 
   let results = (outs TFL_FpTensor:$output);
@@ -4752,7 +5138,8 @@ def TFL_SVDFOp :
     TFL_StatefulOp,
     AccumulatorUniformScale<3, 2, 4>,
     QuantizableResult,
-    DynamicRangeQuantizedOpInterface]> {
+    DynamicRangeQuantizedOpInterface,
+    RequiresQuantizedBiasInterface]> {
 
   let summary = "Single value decomposition filter operator";
 
@@ -4802,11 +5189,14 @@ def TFL_SVDFOp :
     std::vector<int> GetQuantizableOperandIndices() {
       return {1, 2};
     }
+    // RequiresQuantizedBiasInterface
+    int GetBiasOperandIndex() { return 3; }
+    std::vector<int> GetNonBiasOperandIndices() { return {2, 4}; }
   }];
 }
 
 def TFL_SegmentSumOp: TFL_Op<"segment_sum", [
-    NoSideEffect,
+    Pure,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
   let summary = "SegmentSum operator";
@@ -4823,7 +5213,7 @@ def TFL_SegmentSumOp: TFL_Op<"segment_sum", [
 }
 
 def TFL_UnsortedSegmentProdOp: TFL_Op<"unsorted_segment_prod", [
-    NoSideEffect,
+    Pure,
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
   let summary = "UnsortedSegmentProd operator";
@@ -4841,7 +5231,7 @@ def TFL_UnsortedSegmentProdOp: TFL_Op<"unsorted_segment_prod", [
 }
 
 def TFL_UnsortedSegmentMaxOp: TFL_Op<"unsorted_segment_max", [
-    NoSideEffect, PredOpTrait<"input and output must have same element type",
+    Pure, PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
 
   let summary = "UnsortedSegmentMax operator";
@@ -4866,7 +5256,7 @@ def TFL_UnsortedSegmentMaxOp: TFL_Op<"unsorted_segment_max", [
 }
 
 def TFL_UnsortedSegmentMinOp: TFL_Op<"unsorted_segment_min", [
-    NoSideEffect, PredOpTrait<"input and output must have same element type",
+    Pure, PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
 
   let summary = "UnsortedSegmentMin operator";
@@ -4891,7 +5281,7 @@ def TFL_UnsortedSegmentMinOp: TFL_Op<"unsorted_segment_min", [
 }
 
 def TFL_UnsortedSegmentSumOp: TFL_Op<"unsorted_segment_sum", [
-    NoSideEffect, PredOpTrait<"input and output must have same element type",
+    Pure, PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>]> {
 
   let summary = "UnsortedSegmentSum operator";
@@ -4916,13 +5306,13 @@ def TFL_UnsortedSegmentSumOp: TFL_Op<"unsorted_segment_sum", [
 }
 
 def TFL_Atan2Op: TFL_Op<"atan2", [
-  NoSideEffect,
-  SameOperandsAndResultShape,
-  SameOperandsAndResultElementType]> {
+  Pure,
+  SameOperandsAndResultType
+  ]> {
 
   let summary = "Atan2 operation";
   let description = [{
-    The "atan2" operation computes the arctangent of y/x element-wise, 
+    The "atan2" operation computes the arctangent of y/x element-wise,
     respecting signs of the arguments.
   }];
 
@@ -4936,8 +5326,27 @@ def TFL_Atan2Op: TFL_Op<"atan2", [
   );
 }
 
+def TFL_SignOp: TFL_Op<"sign", [
+  Pure,
+  SameOperandsAndResultType
+  ]> {
+
+  let summary = "Sign operation";
+  let description = [{
+    Returns NaN if x is NaN, 0 if x is 0, -1 if x < 0 and 1 if x > 0.
+  }];
+
+  let arguments = (ins
+    TFL_TensorOf<[F32, F64, I32]>:$x
+  );
+
+  let results = (outs
+    TFL_TensorOf<[F32, F64, I32]>:$output
+  );
+}
+
 def TFL_YieldOp : Op<TFL_Dialect, "yield",
-  [NoSideEffect,
+  [Pure,
    Terminator,
    QuantizableResult,
    DeclareOpInterfaceMethods<TFL_RuntimeVerification>]> {
@@ -4948,7 +5357,7 @@ def TFL_YieldOp : Op<TFL_Dialect, "yield",
     The operation takes a variable number of operands and produces no results.
     The operand number and types must match the signature of the region that contains the operation.
   }];
-  let arguments = (ins Variadic<AnyType>:$operands);
+  let arguments = (ins Variadic<AnyType>);
 
   // Default builder needed for ensureTerminator
   let builders = [
@@ -4960,9 +5369,10 @@ def TFL_YieldOp : Op<TFL_Dialect, "yield",
 }
 
 def TFL_IfOp : Op<TFL_Dialect, "if", [
-    DeclareOpInterfaceMethods<RegionBranchOpInterface>,
+    DeclareOpInterfaceMethods<RegionBranchOpInterface,
+                              ["getEntrySuccessorRegions", "getSuccessorInputs"]>,
     SingleBlockImplicitTerminator<"YieldOp">,
-    RecursiveSideEffects,
+    RecursiveMemoryEffects,
     NoRegionArguments,
     DeclareOpInterfaceMethods<TFL_RuntimeVerification>]> {
   let summary = [{if-then-else operation}];
@@ -5019,12 +5429,12 @@ def TFL_IfOp : Op<TFL_Dialect, "if", [
   let extraClassDeclaration = [{
     OpBuilder getThenBodyBuilder(OpBuilder::Listener *listener = nullptr) {
       Block* body = getBody(0);
-      return results().empty() ? OpBuilder::atBlockTerminator(body, listener)
+      return getResults().empty() ? OpBuilder::atBlockTerminator(body, listener)
                                : OpBuilder::atBlockEnd(body, listener);
     }
     OpBuilder getElseBodyBuilder(OpBuilder::Listener *listener = nullptr) {
       Block* body = getBody(1);
-      return results().empty() ? OpBuilder::atBlockTerminator(body, listener)
+      return getResults().empty() ? OpBuilder::atBlockTerminator(body, listener)
                                : OpBuilder::atBlockEnd(body, listener);
     }
   }];
@@ -5058,7 +5468,7 @@ def TFL_WhileOp : Op<TFL_Dialect, "while", [
 
     // Used to map StatelessWhile and While op defined in TensorFlow to a common
     // op.
-    DefaultValuedAttr<BoolAttr, "false">:$is_stateless
+    DefaultValuedOptionalAttr<BoolAttr, "false">:$is_stateless
   );
   let results = (outs Variadic<AnyTensor>:$output);
 
@@ -5109,7 +5519,7 @@ def TFL_CustomOp : Op<TFL_Dialect, "custom", [
 }
 
 def TFL_CustomTfOp : Op<TFL_Dialect, "custom_tf", [
-  RecursiveSideEffects,
+  RecursiveMemoryEffects,
   IsolatedFromAbove,
   SingleBlockImplicitTerminator<"YieldOp">,
   DeclareOpInterfaceMethods<InferTypeOpInterface>,
@@ -5142,12 +5552,13 @@ def TFL_BroadcastToOp : TFL_Op<"broadcast_to", [
     PredOpTrait<"input and output must have same element type",
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
     TFL_OperandHasRankAtMost<0, 8>,
+    SameOperandsAndResultsScale,
     TFL_OperandHasRank<1, 1>,
     PredOpTrait<"output dimension count must be at most 8",
       Or<[TFL_OperandIsUnrankedPred<1>,
           TFL_OperandDimIsAtMost<1, 0, 8>]>>,
     QuantizableResult,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Broadcast an array for a compatible shape.";
 
   let description = [{
@@ -5181,18 +5592,23 @@ subsequent operation and then be optimized away, however.)
   }];
 
   let arguments = (ins
-    TFL_TensorOf<[F32, I32, I1, I8, QI8, UI8, QUI8, I16, QI16, I64, Complex<F<32>>]>:$input,
+    TFL_TensorOf<[F32, I32, I1, TFL_I4, I8, QI8, UI8, UI32, QUI8, I16, QI16, I64, Complex<F<32>>]>:$input,
     TFL_I32OrI64Tensor:$shape
   );
 
   let results = (outs
-    TFL_TensorOf<[F32, I32, I1, I8, QI8, UI8, QUI8, I16, QI16, I64, Complex<F<32>>]>:$output
+    TFL_TensorOf<[F32, I32, I1, TFL_I4, I8, QI8, UI8, UI32, QUI8, I16, QI16, I64, Complex<F<32>>]>:$output
   );
+
+  let extraClassDeclaration = [{
+    // Quantized axes are verified in the Verify function.
+    bool RequiredSameQuantizedAxes() { return false; }
+  }];
 
   let hasCanonicalizer = 1;
 }
 
-def TFL_RFFT2dOp : TFL_Op<"rfft2d", [NoSideEffect]> {
+def TFL_RFFT2dOp : TFL_Op<"rfft2d", [Pure]> {
   let summary = "2D real-valued fast Fourier transform.";
 
   let description = [{
@@ -5269,7 +5685,7 @@ Read variable data identified by 'resource_id'.
 }
 
 def TFL_Conv3DOp : TFL_Op<"conv_3d", [
-    NoSideEffect,
+    Pure,
     AccumulatorUniformScale<2, 0, 1>,
     TFL_OperandHasRank<0, 5>,
     TFL_OperandHasRank<1, 5>,
@@ -5284,7 +5700,8 @@ def TFL_Conv3DOp : TFL_Op<"conv_3d", [
     PredOpTrait<"bias must has num of elements equals to 4th dim of filter",
       Or<[
         TFL_OperandIsNoneType<2>,
-        TFL_NumElementsEqualsDim<2, 1, 4>]>>]> {
+        TFL_NumElementsEqualsDim<2, 1, 4>]>>,
+    RequiresQuantizedBiasInterface]> {
   let summary = "Convolution 3D operator";
 
   let description = [{
@@ -5314,11 +5731,17 @@ def TFL_Conv3DOp : TFL_Op<"conv_3d", [
   let hasOptions = 1;
 
   let customOption = "Conv3DOptions";
+
+  let extraClassDeclaration = [{
+    // RequiresQuantizedBiasInterface
+    int GetBiasOperandIndex() { return 2; }
+    std::vector<int> GetNonBiasOperandIndices() { return {0, 1}; }
+  }];
 }
 
 def TFL_Conv3DTransposeOp : TFL_Op<"conv_3d_transpose", [
-    NoSideEffect,
-    AccumulatorUniformScale<2, 0, 1>,
+    Pure,
+    AccumulatorUniformScale<3, 1, 2>,
     TFL_OperandHasRank<0, 1>,
     TFL_OperandHasRank<1, 5>,
     TFL_OperandHasRank<2, 5>,
@@ -5334,7 +5757,8 @@ def TFL_Conv3DTransposeOp : TFL_Op<"conv_3d_transpose", [
     PredOpTrait<"bias must has num of elements equals to 4th dim of filter",
       Or<[
         TFL_OperandIsNoneType<3>,
-        TFL_NumElementsEqualsDim<3, 1, 4>]>>]> {
+        TFL_NumElementsEqualsDim<3, 1, 4>]>>,
+    RequiresQuantizedBiasInterface]> {
   let summary = "Transposed Convolution 3D operator";
 
   let description = [{
@@ -5366,10 +5790,16 @@ def TFL_Conv3DTransposeOp : TFL_Op<"conv_3d_transpose", [
   let hasOptions = 1;
 
   let customOption = "Conv3DOptions";
+
+  let extraClassDeclaration = [{
+    // RequiresQuantizedBiasInterface
+    int GetBiasOperandIndex() { return 3; }
+    std::vector<int> GetNonBiasOperandIndices() { return {0, 1, 2}; }
+  }];
 }
 
 def TFL_ComplexAbsOp : TFL_Op<"complex_abs", [
-  NoSideEffect,
+  Pure,
   SameOperandsAndResultShape]> {
   let summary = "Computes the complex absolute value of a tensor.";
 
@@ -5387,10 +5817,18 @@ value is computed as \\( \sqrt{a^2 + b^2}\\).
   let results = (outs
     TFL_TensorOf<[F32, F64]>:$output
   );
+
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(dyn_cast<ComplexType>(input.getType()).getElementType());
+    }]>
+  ];
 }
 
 def TFL_RealOp : TFL_Op<"real", [
-  NoSideEffect,
+  Pure,
   SameOperandsAndResultShape]> {
   let summary = "Returns the real part of a complex number.";
 
@@ -5408,10 +5846,18 @@ type `float` that is the real part of each element in `input`. All elements in
   let results = (outs
     TFL_TensorOf<[F32, F64]>:$output
   );
+
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(dyn_cast<ComplexType>(input.getType()).getElementType());
+    }]>
+  ];
 }
 
 def TFL_ImagOp : TFL_Op<"imag", [
-  NoSideEffect,
+  Pure,
   SameOperandsAndResultShape]> {
   let summary = "Returns the imaginary part of a complex number.";
 
@@ -5429,6 +5875,14 @@ is the real part and *b* is the imaginary part returned by this operation.
   let results = (outs
     TFL_TensorOf<[F32, F64]>:$output
   );
+
+  let builders = [
+    OpBuilder<(ins "Value":$input),
+    [{
+      $_state.addOperands({input});
+      $_state.addTypes(dyn_cast<ComplexType>(input.getType()).getElementType());
+    }]>
+  ];
 }
 
 def TFL_HashtableOp: TFL_Op<"hashtable", []> {
@@ -5508,7 +5962,7 @@ def TFL_BroadcastArgsOp : TFL_Op<"broadcast_args",[
       TFL_TCresVTEtIsSameAsOp<0, 0>>,
     TFL_OperandHasRank<0, 1>,
     TFL_OperandHasRank<1, 1>,
-    NoSideEffect]> {
+    Pure]> {
   let summary = "Return the shape of s0 op s1 with broadcast.";
 
   let description = [{
@@ -5527,7 +5981,7 @@ broadcasted shape. `s0`, `s1` and `r0` are all integer vectors.
 }
 
 def TFL_BucketizeOp
-    : TFL_Op<"bucketize", [NoSideEffect, SameOperandsAndResultShape]> {
+    : TFL_Op<"bucketize", [Pure, SameOperandsAndResultShape]> {
   let summary = "Bucketizes 'input' based on 'boundaries'.";
 
   let description = [{
@@ -5560,8 +6014,8 @@ lower bound 0 is included in the range, while the upper bound 1 is excluded.
 
   let arguments = (ins
     TFL_I32Tensor:$shape,
-    DefaultValuedAttr<I64Attr, "0">:$seed,
-    DefaultValuedAttr<I64Attr, "0">:$seed2
+    DefaultValuedOptionalAttr<I64Attr, "0">:$seed,
+    DefaultValuedOptionalAttr<I64Attr, "0">:$seed2
   );
 
    let results = (outs
@@ -5579,8 +6033,8 @@ The generated values will have mean 0 and standard deviation 1.
 
   let arguments = (ins
     TFL_I32Tensor:$shape,
-    DefaultValuedAttr<I64Attr, "0">:$seed,
-    DefaultValuedAttr<I64Attr, "0">:$seed2
+    DefaultValuedOptionalAttr<I64Attr, "0">:$seed,
+    DefaultValuedOptionalAttr<I64Attr, "0">:$seed2
   );
 
   let results = (outs
@@ -5600,8 +6054,8 @@ or unnormalized log-probabilities provided for all classes.
   let arguments = (ins
     TFL_FpTensor:$logits,
     TFL_I32Tensor:$num_samples,
-    DefaultValuedAttr<I64Attr, "0">:$seed,
-    DefaultValuedAttr<I64Attr, "0">:$seed2
+    DefaultValuedOptionalAttr<I64Attr, "0">:$seed,
+    DefaultValuedOptionalAttr<I64Attr, "0">:$seed2
   );
 
   let results = (outs
@@ -5611,7 +6065,7 @@ or unnormalized log-probabilities provided for all classes.
   let customOption = "RandomOptions";
 }
 
-def TFL_NoValueOp : Op<TFL_Dialect, "no_value", [ConstantLike, NoSideEffect]> {
+def TFL_NoValueOp : Op<TFL_Dialect, "no_value", [ConstantLike, Pure]> {
   let summary = "constant representing no value.";
 
   let description = [{
@@ -5632,7 +6086,7 @@ No value constant op.
 }
 
 def TFL_ControlNodeOp : Op<TFL_Dialect, "control_node",
-    [HasParent<"mlir::func::FuncOp">, RecursiveSideEffects, SingleBlockImplicitTerminator<"YieldOp">]> {
+    [HasParent<"mlir::func::FuncOp">, RecursiveMemoryEffects, SingleBlockImplicitTerminator<"YieldOp">]> {
   let summary = [{
     The `TFL.control_node` operation wraps single-block operations in order to attach control edges.
   }];
@@ -5676,4 +6130,4 @@ def TFL_ControlNodeOp : Op<TFL_Dialect, "control_node",
 #endif // TFL_OPS
 
 // LINT.ThenChange()
-// LINT.ThenChange(//tensorflow/lite/tools/versioning/op_version.cc)
+// LINT.ThenChange(//tensorflow/compiler/mlir/lite/tools/versioning/op_version.cc)

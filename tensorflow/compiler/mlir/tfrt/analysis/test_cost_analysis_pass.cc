@@ -12,8 +12,10 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
+#include "llvm/ADT/StringRef.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"  // from @llvm-project
 #include "mlir/Pass/Pass.h"  // from @llvm-project
+#include "mlir/Pass/PassRegistry.h"  // from @llvm-project
 #include "tensorflow/compiler/mlir/tfrt/analysis/cost_analysis.h"
 
 namespace tensorflow {
@@ -32,9 +34,8 @@ class TestCostAnalysis
     const auto& cost_analysis = getAnalysis<CostAnalysis>();
 
     auto func_op = getOperation();
-    int64_t op_key = 0;
     for (auto& op : func_op.front()) {
-      op.emitRemark() << "Cost: " << cost_analysis.GetCost(&op, op_key++);
+      op.emitRemark() << "Cost: " << cost_analysis.GetCost(&op);
     }
   }
 };

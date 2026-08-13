@@ -22,8 +22,8 @@ include(OverridableFetchContent)
 OverridableFetchContent_Declare(
   cpuinfo
   GIT_REPOSITORY https://github.com/pytorch/cpuinfo
-  # Sync with tensorflow/third_party/cpuinfo/workspace.bzl
-  GIT_TAG 5e63739504f0f8e18e941bd63b2d6d42536c7d90
+  # Sync with tensorflow/workspace2.bzl
+  GIT_TAG 8a9210069b5a37dd89ed118a783945502a30a4ae
   GIT_PROGRESS TRUE
   SOURCE_DIR "${CMAKE_BINARY_DIR}/cpuinfo"
 )

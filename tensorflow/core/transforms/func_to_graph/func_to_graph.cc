@@ -15,19 +15,29 @@ limitations under the License.
 
 #include "tensorflow/core/transforms/func_to_graph/func_to_graph.h"
 
+#include <cstdint>
+
+#include "absl/status/status.h"
+#include "llvm/ADT/STLExtras.h"
+#include "mlir/IR/Builders.h"  // from @llvm-project
 #include "mlir/IR/BuiltinAttributes.h"  // from @llvm-project
+#include "mlir/IR/MLIRContext.h"  // from @llvm-project
+#include "mlir/IR/OpDefinition.h"  // from @llvm-project
+#include "mlir/Support/LLVM.h"  // from @llvm-project
+#include "tensorflow/core/ir/dialect.h"
 #include "tensorflow/core/ir/ops.h"
+#include "tensorflow/core/ir/tf_op_wrapper.h"
 #include "tensorflow/core/platform/errors.h"
 #include "tensorflow/core/platform/status.h"
 
 namespace mlir {
 namespace tfg {
 
-tensorflow::Status FuncToGraph(GraphFuncOp func) {
+absl::Status FuncToGraph(GraphFuncOp func) {
   MLIRContext *context = func->getContext();
   auto version = func->getAttrOfType<VersionAttr>("tfg.lifted_graph_version");
   if (!version) {
-    return tensorflow::errors::InvalidArgument(
+    return absl::InvalidArgumentError(
         "lifted graph func is missing version attribute");
   }
 
@@ -47,58 +57,59 @@ tensorflow::Status FuncToGraph(GraphFuncOp func) {
 
       // Init the entry with nullptr and it'll be updated with associated op
       // later.
-      referred_ops.insert({lifted_value_attr[0].cast<StringAttr>().getValue(),
-                           /*Operation=*/nullptr});
+      referred_ops.insert(
+          {mlir::cast<StringAttr>(lifted_value_attr[0]).getValue(),
+           /*Operation=*/nullptr});
     }
   }
 
-  for (Operation &op : func.getBody()->without_terminator()) {
+  for (Operation &op : func.SingleBlock::getBody()->without_terminator()) {
     StringRef op_name = TFOp(op).name();
     auto it = referred_ops.find(op_name);
     if (it != referred_ops.end()) it->second = &op;
   }
 
   for (const auto &it : llvm::enumerate(func.getArguments())) {
-    if (it.value().getType().isa<ControlType>()) continue;
+    if (mlir::isa<ControlType>(it.value().getType())) continue;
 
     auto lifted_value_attr =
         func.getArgAttrOfType<ArrayAttr>(it.index(), lifted_value_attr_name);
     if (!lifted_value_attr) {
-      return tensorflow::errors::InvalidArgument(
-          "arg #", it.index(),
-          " is missing tfg.lifted_value_attr, can't be lowered");
+      return absl::InvalidArgumentError(
+          absl::StrCat("arg #", it.index(),
+                       " is missing tfg.lifted_value_attr, can't be lowered"));
     }
 
     StringRef value_defining_op_name =
-        lifted_value_attr[0].cast<StringAttr>().getValue();
+        mlir::cast<StringAttr>(lifted_value_attr[0]).getValue();
     Operation *op = referred_ops[value_defining_op_name];
     if (!op) {
-      return tensorflow::errors::InvalidArgument(
-          "lifted arg can't find the associated operation: ",
-          value_defining_op_name.data());
+      return absl::InvalidArgumentError(
+          absl::StrCat("lifted arg can't find the associated operation: ",
+                       value_defining_op_name.data()));
     }
 
     uint64_t result_index =
-        lifted_value_attr[1].cast<IntegerAttr>().getValue().getZExtValue();
+        mlir::cast<IntegerAttr>(lifted_value_attr[1]).getValue().getZExtValue();
     if (result_index >= op->getNumResults()) {
-      return tensorflow::errors::InvalidArgument(
-          "result index out of bound: seeing index ", result_index,
-          " from lifted_value_attr of arg #", it.index(), ", but op only has ",
-          op->getNumResults(), " results");
+      return absl::InvalidArgumentError(
+          absl::StrCat("result index out of bound: seeing index ", result_index,
+                       " from lifted_value_attr of arg #", it.index(),
+                       ", but op only has ", op->getNumResults(), " results"));
     }
 
     it.value().replaceAllUsesWith(op->getResult(result_index));
   }
 
   OpBuilder builder(func);
-  auto graph = builder.create<GraphOp>(func.getLoc(), version);
+  auto graph = GraphOp::create(builder, func.getLoc(), version);
 
   // Remove the terminator.
-  func.getBody()->getTerminator()->erase();
+  func.SingleBlock::getBody()->getTerminator()->erase();
   graph.getRegion().takeBody(func.getRegion());
   func.erase();
 
-  return tensorflow::Status::OK();
+  return absl::OkStatus();
 }
 
 }  // namespace tfg

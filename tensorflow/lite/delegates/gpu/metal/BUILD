@@ -1,34 +1,34 @@
 load("@build_bazel_rules_apple//apple:ios.bzl", "ios_application", "ios_unit_test")
+load("@flatbuffers//:build_defs.bzl", "flatbuffer_cc_library")
+load("@rules_cc//cc:objc_library.bzl", "objc_library")
+load("//tensorflow:tensorflow.bzl", "workspace_root")
+load(
+    "//tensorflow/core/platform:build_config_root.bzl",
+    "tf_gpu_tests_tags",
+)
+load("//tensorflow/lite:build_def.bzl", "CXX17_BAZEL_ONLY_COPTS")
 load(
     "//tensorflow/lite:special_rules.bzl",
     "tflite_ios_lab_runner",
     "tflite_ios_per_kernel_test",
     "tflite_portable_test_suite",
 )
-load(
-    "//tensorflow/core/platform:build_config_root.bzl",
-    "tf_gpu_tests_tags",
-)
-load("@flatbuffers//:build_defs.bzl", "flatbuffer_cc_library")
-load("//tensorflow:tensorflow.bzl", "workspace_root")
 
 package(
+    # copybara:uncomment default_applicable_licenses = ["//tensorflow:LICENSE"],
     default_visibility = ["//visibility:public"],
     licenses = ["notice"],
 )
 
 DEFAULT_COPTS = [
     "-Wno-shorten-64-to-32",
-    "-std=c++17",
-]
+] + CXX17_BAZEL_ONLY_COPTS
 
 objc_library(
     name = "buffer",
-    srcs = ["buffer.cc"],
+    srcs = ["buffer.mm"],
     hdrs = ["buffer.h"],
-    copts = DEFAULT_COPTS + [
-        "-ObjC++",
-    ],
+    copts = DEFAULT_COPTS,
     sdk_frameworks = ["Metal"],
     deps = [
         ":gpu_object",
@@ -89,7 +89,7 @@ objc_library(
 ios_unit_test(
     name = "common_test",
     testonly = 1,
-    minimum_os_version = "11.4",
+    minimum_os_version = "12.0",
     runner = tflite_ios_lab_runner("IOS_LATEST"),
     tags = tf_gpu_tests_tags() + [
         "notap",
@@ -100,11 +100,9 @@ ios_unit_test(
 
 objc_library(
     name = "compute_task",
-    srcs = ["compute_task.cc"],
+    srcs = ["compute_task.mm"],
     hdrs = ["compute_task.h"],
-    copts = DEFAULT_COPTS + [
-        "-ObjC++",
-    ],
+    copts = DEFAULT_COPTS,
     sdk_frameworks = ["Metal"],
     deps = [
         ":common",
@@ -138,12 +136,9 @@ objc_library(
 
 objc_library(
     name = "inference_context",
-    srcs = ["inference_context.cc"],
+    srcs = ["inference_context.mm"],
     hdrs = ["inference_context.h"],
-    copts = DEFAULT_COPTS + [
-        "-ObjC++",
-    ],
-    features = ["-layering_check"],
+    copts = DEFAULT_COPTS,
     sdk_frameworks = ["Metal"],
     deps = [
         ":compute_task",
@@ -187,11 +182,9 @@ flatbuffer_cc_library(
 
 objc_library(
     name = "metal_arguments",
-    srcs = ["metal_arguments.cc"],
+    srcs = ["metal_arguments.mm"],
     hdrs = ["metal_arguments.h"],
-    copts = DEFAULT_COPTS + [
-        "-ObjC++",
-    ],
+    copts = DEFAULT_COPTS,
     sdk_frameworks = ["Metal"],
     deps = [
         ":buffer",
@@ -209,22 +202,18 @@ objc_library(
 
 objc_library(
     name = "metal_device",
-    srcs = ["metal_device.cc"],
+    srcs = ["metal_device.mm"],
     hdrs = ["metal_device.h"],
-    copts = DEFAULT_COPTS + [
-        "-ObjC++",
-    ],
+    copts = DEFAULT_COPTS,
     sdk_frameworks = ["Metal"],
     deps = ["//tensorflow/lite/delegates/gpu/common:gpu_info"],
 )
 
 objc_library(
     name = "metal_spatial_tensor",
-    srcs = ["metal_spatial_tensor.cc"],
+    srcs = ["metal_spatial_tensor.mm"],
     hdrs = ["metal_spatial_tensor.h"],
-    copts = DEFAULT_COPTS + [
-        "-ObjC++",
-    ],
+    copts = DEFAULT_COPTS,
     sdk_frameworks = ["Metal"],
     deps = [
         ":common",
@@ -267,7 +256,7 @@ ios_application(
         "iphone",
     ],
     infoplists = ["Info.plist"],
-    minimum_os_version = "11.4",
+    minimum_os_version = "12.0",
     provisioning_profile = "//tensorflow/lite/delegates/gpu/metal:provisioning_profile.mobileprovision",
     tags = tf_gpu_tests_tags() + [
         "local",
@@ -297,7 +286,8 @@ objc_library(
 
 ios_unit_test(
     name = "ComponentsTests",
-    minimum_os_version = "11.4",
+    families = ["iphone"],
+    minimum_os_version = "12.0",
     runner = tflite_ios_lab_runner("IOS_LATEST"),
     tags = tf_gpu_tests_tags() + ["notap"],
     test_host = ":TestApplication",

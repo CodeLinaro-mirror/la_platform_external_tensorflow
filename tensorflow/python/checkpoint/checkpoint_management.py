@@ -16,6 +16,7 @@
 # pylint: disable=invalid-name
 """Checkpoint Manager and other utilities for managing checkpoints."""
 import collections
+import copy
 import os.path
 import re
 import time
@@ -23,6 +24,7 @@ import time
 from google.protobuf import text_format
 
 from tensorflow.core.protobuf import saver_pb2
+from tensorflow.python.checkpoint import checkpoint_options
 from tensorflow.python.eager import context
 from tensorflow.python.framework import errors
 from tensorflow.python.framework import ops
@@ -535,15 +537,18 @@ class CheckpointManager(object):
   particular directory at a time.
   """
 
-  def __init__(self,
-               checkpoint,
-               directory,
-               max_to_keep,
-               keep_checkpoint_every_n_hours=None,
-               checkpoint_name="ckpt",
-               step_counter=None,
-               checkpoint_interval=None,
-               init_fn=None):
+  def __init__(
+      self,
+      checkpoint,
+      directory,
+      max_to_keep,
+      keep_checkpoint_every_n_hours=None,
+      checkpoint_name="ckpt",
+      step_counter=None,
+      checkpoint_interval=None,
+      init_fn=None,
+      last_checkpoint_step=None,
+  ):
     """Configure a `CheckpointManager` for use in `directory`.
 
     If a `CheckpointManager` was previously used in `directory`, its
@@ -606,11 +611,16 @@ class CheckpointManager(object):
         default setting of `None` does not preserve any checkpoints in this way.
       checkpoint_name: Custom name for the checkpoint file.
       step_counter: A `tf.Variable` instance for checking the current step
-        counter value, in case users want to save checkpoints every N steps.
+        counter value, in case users want to save checkpoints every N steps. It
+        should be passed if `checkpoint_interval` is not None.
       checkpoint_interval: An integer, indicates the minimum step interval
         between two checkpoints.
-      init_fn: Callable. A function to do customized intialization if no
+      init_fn: Callable. A function to do customized initialization if no
         checkpoints are in the directory.
+      last_checkpoint_step: An integer, indicating the step number of the last
+        checkpoint saved. This will be used as the starting point for checking
+        checkpoint_interval against the current step. If None, the last
+        checkpoint step will be set to None.
 
     Raises:
       ValueError: If `max_to_keep` is not a positive integer.
@@ -634,7 +644,7 @@ class CheckpointManager(object):
       if step_counter is None:
         raise ValueError("`step_counter` should be passed if "
                          "`checkpoint_interval` is not None.")
-      self._last_checkpoint_step = None
+      self._last_checkpoint_step = last_checkpoint_step
       self._step_counter = step_counter
     self._checkpoint_interval = checkpoint_interval
 
@@ -832,13 +842,21 @@ class CheckpointManager(object):
       # checkpoints.
       self._record_state()
 
+    # Register `_record_and_sweep_state` as a callback in `CheckpointOptions`
     if options is None:
-      save_path = self._checkpoint._write(  # pylint: disable=protected-access
-          prefix, write_done_callback=_record_and_sweep_state)
+      options = checkpoint_options.CheckpointOptions(
+          experimental_write_callbacks=[_record_and_sweep_state]
+      )
     else:
-      save_path = self._checkpoint._write(  # pylint: disable=protected-access
-          prefix, options=options, write_done_callback=_record_and_sweep_state)
+      # We create a copy so that user's `options` instance would not be mutated
+      # by internal mechanisms.
+      options = copy.copy(options)
+      if options.experimental_write_callbacks is None:
+        options.experimental_write_callbacks = [_record_and_sweep_state]
+      else:
+        options.experimental_write_callbacks.append(_record_and_sweep_state)
 
+    save_path = self._checkpoint._write(prefix, options=options)  # pylint: disable=protected-access
     return save_path
 
   def restore_or_initialize(self):
@@ -856,7 +874,7 @@ class CheckpointManager(object):
     `tf.train.Checkpoint.restore()` method.
 
     Returns:
-      The restored checkpoint path if the lastest checkpoint is found and
+      The restored checkpoint path if the latest checkpoint is found and
       restored. Otherwise None.
     """
     # TODO(chienchunh): When AsyncCheckpoint is used, we may need to force to
@@ -874,4 +892,11 @@ class CheckpointManager(object):
 
     if self._init_fn is not None:
       self._init_fn()
+      logging.info(
+          "Customized initialization is done through the passed `init_fn`.")
     return None
+
+  def sync(self):
+    """Wait for any outstanding save or restore operations."""
+    if self._checkpoint:
+      self._checkpoint.sync()

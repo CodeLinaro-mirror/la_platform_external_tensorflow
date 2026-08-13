@@ -15,17 +15,28 @@ limitations under the License.
 
 #include "tensorflow/core/common_runtime/partitioning_utils.h"
 
+#include <cstddef>
 #include <map>
 #include <memory>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include <gmock/gmock.h>
+#include "absl/container/flat_hash_map.h"
+#include "absl/log/check.h"
+#include "absl/status/status.h"
+#include "absl/types/span.h"
 #include "tensorflow/cc/ops/array_ops.h"
 #include "tensorflow/cc/ops/function_ops.h"
 #include "tensorflow/core/common_runtime/device_factory.h"
 #include "tensorflow/core/common_runtime/device_mgr.h"
 #include "tensorflow/core/common_runtime/function_testlib.h"
+#include "tensorflow/core/common_runtime/int32_fulltype.h"
 #include "tensorflow/core/common_runtime/placer.h"
+#include "tensorflow/core/framework/attr_value.pb.h"
+#include "tensorflow/core/framework/types.pb.h"
 #include "tensorflow/core/graph/graph.h"
 #include "tensorflow/core/lib/core/errors.h"
 #include "tensorflow/core/lib/core/status.h"
@@ -36,6 +47,8 @@ limitations under the License.
 
 namespace tensorflow {
 namespace {
+
+using ::testing::SizeIs;
 
 class PartitioningUtilsTest : public ::testing::Test {
  public:
@@ -95,8 +108,8 @@ class PartitioningUtilsTest : public ::testing::Test {
   // where each node has type `dtype` and arg/ret nodes have
   // indices `arg_index` and `ret_index`.
   void SubGraph(Graph* subgraph, DataType dtype,
-                gtl::ArraySlice<int> arg_indices,
-                gtl::ArraySlice<int> ret_indices) {
+                absl::Span<const int> arg_indices,
+                absl::Span<const int> ret_indices) {
     Scope s = Scope::NewRootScope();
     Scope s1 = s.WithDevice("/job:a/replica:0/task:0/device:CPU:0");
     CHECK_EQ(arg_indices.size(), ret_indices.size());
@@ -122,10 +135,10 @@ TEST_F(PartitioningUtilsTest, GraphWithoutAssignedDevicesFails) {
   std::unique_ptr<Graph> graph = std::make_unique<Graph>(OpRegistry::Global());
   SwapGraph(graph.get());
 
-  std::unordered_map<string, std::unique_ptr<Graph>> subgraphs;
-  Status status =
+  std::unordered_map<std::string, std::unique_ptr<Graph>> subgraphs;
+  absl::Status status =
       PartitionFunctionGraph(device_set_, std::move(graph), &subgraphs);
-  ASSERT_TRUE(errors::IsInvalidArgument(status)) << status.ToString();
+  ASSERT_TRUE(absl::IsInvalidArgument(status)) << status.ToString();
 }
 
 TEST_F(PartitioningUtilsTest, OneDevice) {
@@ -133,8 +146,8 @@ TEST_F(PartitioningUtilsTest, OneDevice) {
   SwapGraph(graph.get(), true);
   int num_nodes = graph->num_op_nodes();
 
-  std::unordered_map<string, std::unique_ptr<Graph>> subgraphs;
-  Status status =
+  std::unordered_map<std::string, std::unique_ptr<Graph>> subgraphs;
+  absl::Status status =
       PartitionFunctionGraph(device_set_, std::move(graph), &subgraphs);
   ASSERT_TRUE(status.ok()) << status.ToString();
 
@@ -148,8 +161,8 @@ TEST_F(PartitioningUtilsTest, TwoDevices) {
   std::unique_ptr<Graph> graph = std::make_unique<Graph>(OpRegistry::Global());
   TwoDeviceSwapGraph(graph.get());
 
-  std::unordered_map<string, std::unique_ptr<Graph>> subgraphs;
-  Status status =
+  std::unordered_map<std::string, std::unique_ptr<Graph>> subgraphs;
+  absl::Status status =
       PartitionFunctionGraph(device_set_, std::move(graph), &subgraphs);
   ASSERT_TRUE(status.ok()) << status.ToString();
 
@@ -236,17 +249,44 @@ TEST_F(PartitioningUtilsTest, InsertTransferOpsWithTwoDevices) {
   TF_ASSERT_OK_AND_ASSIGN(std::unique_ptr<Graph> new_graph,
                           InsertTransferOps(device_set_, std::move(graph)));
 
-  // Two pairs of Send/Recv nodes are inserted.
   EXPECT_EQ(new_graph->num_op_nodes(), 7);
   send_count = recv_count = 0;
-  for (const auto* op : new_graph->op_nodes()) {
-    if (op->IsSend())
+
+  auto get_tensor_name_attr = [](const Node* node) -> std::string {
+    auto tensor_name_it = node->def().attr().find("tensor_name");
+    return tensor_name_it->second.s();
+  };
+  absl::flat_hash_map<std::string, std::pair<Node*, Node*>> send_recv_pairs;
+
+  for (auto* op : new_graph->op_nodes()) {
+    if (op->IsSend()) {
       ++send_count;
-    else if (op->IsRecv())
+      send_recv_pairs[get_tensor_name_attr(op)].first = op;
+    } else if (op->IsRecv()) {
       ++recv_count;
+      send_recv_pairs[get_tensor_name_attr(op)].second = op;
+    }
   }
+
+  // Two pairs of Send/Recv nodes are inserted.
   EXPECT_EQ(send_count, 2);
   EXPECT_EQ(recv_count, 2);
+
+  // There is a control edge between each Send/Recv pair.
+  for (const auto& [tensor_name, send_recv_pair] : send_recv_pairs) {
+    ASSERT_TRUE(send_recv_pair.first != nullptr &&
+                send_recv_pair.second != nullptr);
+    std::vector<const Edge*> out_edges(
+        send_recv_pair.first->out_edges().begin(),
+        send_recv_pair.first->out_edges().end());
+    ASSERT_THAT(out_edges, SizeIs(2));
+    for (const Edge* out_edge : out_edges) {
+      if (out_edge->dst() != new_graph->sink_node()) {
+        EXPECT_TRUE(out_edge->IsControlEdge());
+        EXPECT_EQ(out_edge->dst(), send_recv_pair.second);
+      }
+    }
+  }
 }
 
 void CheckRetIndices(const std::vector<int>& expected,
@@ -290,7 +330,7 @@ TEST_F(PartitioningUtilsTest, UpdateArgsAndRets) {
   std::vector<AllocatorAttributes> arg_alloc_attrs;
   std::vector<AllocatorAttributes> ret_alloc_attrs;
 
-  Status status = UpdateArgAndRetvalMetadata(
+  absl::Status status = UpdateArgAndRetvalMetadata(
       graph.get(), &arg_indices, &ret_indices, &arg_alloc_attrs,
       &ret_alloc_attrs, /*ints_on_device=*/false);
   ASSERT_TRUE(status.ok()) << status.ToString();
@@ -300,7 +340,7 @@ TEST_F(PartitioningUtilsTest, UpdateArgsAndRets) {
   CheckAlloc({false}, arg_alloc_attrs);
   CheckAlloc({false}, ret_alloc_attrs);
 
-  std::unordered_map<string, Node*> nodes = graph->BuildNodeNameIndex();
+  std::unordered_map<std::string, Node*> nodes = graph->BuildNodeNameIndex();
   ASSERT_EQ(1, nodes.count("x"));
   CheckIndex(*nodes["x"], 0);
   ASSERT_EQ(1, nodes.count("retval1"));
@@ -316,7 +356,11 @@ TEST_F(PartitioningUtilsTest, UpdateArgsAndRetsIntsNotOnDevice) {
   std::vector<AllocatorAttributes> arg_alloc_attrs;
   std::vector<AllocatorAttributes> ret_alloc_attrs;
 
-  Status status = UpdateArgAndRetvalMetadata(
+  Int32FulltypePass int32_fulltype;
+  TF_ASSERT_OK(
+      int32_fulltype.ProcessGraph(graph.get(), /*ints_on_device=*/false));
+
+  absl::Status status = UpdateArgAndRetvalMetadata(
       graph.get(), &arg_indices, &ret_indices, &arg_alloc_attrs,
       &ret_alloc_attrs, /*ints_on_device=*/false);
   ASSERT_TRUE(status.ok()) << status.ToString();
@@ -334,7 +378,7 @@ TEST_F(PartitioningUtilsTest, UpdateArgsAndRetsIntsOnDevice) {
   std::vector<AllocatorAttributes> arg_alloc_attrs;
   std::vector<AllocatorAttributes> ret_alloc_attrs;
 
-  Status status = UpdateArgAndRetvalMetadata(
+  absl::Status status = UpdateArgAndRetvalMetadata(
       graph.get(), &arg_indices, &ret_indices, &arg_alloc_attrs,
       &ret_alloc_attrs, /*ints_on_device=*/true);
   ASSERT_TRUE(status.ok()) << status.ToString();
@@ -363,7 +407,7 @@ TEST_F(PartitioningUtilsTest, UpdateArgsAndRets_Order) {
   std::vector<AllocatorAttributes> arg_alloc_attrs;
   std::vector<AllocatorAttributes> ret_alloc_attrs;
 
-  Status status = UpdateArgAndRetvalMetadata(
+  absl::Status status = UpdateArgAndRetvalMetadata(
       graph.get(), &arg_indices, &ret_indices, &arg_alloc_attrs,
       &ret_alloc_attrs, /*ints_on_device=*/false);
   ASSERT_TRUE(status.ok()) << status.ToString();

@@ -13,10 +13,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#ifndef TENSORFLOW_CORE_KERNELS_IMAGENON_MAX_SUPPRESSION_OP_H_
-#define TENSORFLOW_CORE_KERNELS_IMAGENON_MAX_SUPPRESSION_OP_H_
+#ifndef TENSORFLOW_CORE_KERNELS_IMAGE_NON_MAX_SUPPRESSION_OP_H_
+#define TENSORFLOW_CORE_KERNELS_IMAGE_NON_MAX_SUPPRESSION_OP_H_
 
-#include "third_party/eigen3/unsupported/Eigen/CXX11/Tensor"
+#include "unsupported/Eigen/CXX11/Tensor"  // from @eigen_archive
 #include "tensorflow/core/framework/numeric_types.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/tensor_types.h"
@@ -39,12 +39,12 @@ extern const int kNmsBoxesPerTread;
 //   to keep.
 // - flip_boxes: flag reorders the boxes use lower left and upper right
 //   corners if they are given in mixed format.
-Status NmsGpu(const float* d_sorted_boxes_float_ptr, const int num_boxes,
-              const float iou_threshold, int* d_selected_indices,
-              int* h_num_boxes_to_keep, OpKernelContext* context,
-              const int max_boxes, bool flip_boxes = false);
+absl::Status NmsGpu(const float* d_sorted_boxes_float_ptr, const int num_boxes,
+                    const float iou_threshold, int* d_selected_indices,
+                    int* h_num_boxes_to_keep, OpKernelContext* context,
+                    const int max_boxes, bool flip_boxes = false);
 #endif
 
 }  // namespace tensorflow
 
-#endif  // TENSORFLOW_CORE_KERNELS_IMAGENON_MAX_SUPPRESSION_OP_H_
+#endif  // TENSORFLOW_CORE_KERNELS_IMAGE_NON_MAX_SUPPRESSION_OP_H_

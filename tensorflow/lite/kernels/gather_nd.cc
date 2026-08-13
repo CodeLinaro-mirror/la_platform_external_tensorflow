@@ -14,8 +14,8 @@ limitations under the License.
 ==============================================================================*/
 #include <stdint.h>
 
-#include "tensorflow/lite/c/c_api_types.h"
-#include "tensorflow/lite/c/common.h"
+#include "tensorflow/lite/core/c/c_api_types.h"
+#include "tensorflow/lite/core/c/common.h"
 #include "tensorflow/lite/kernels/internal/optimized/optimized_ops.h"
 #include "tensorflow/lite/kernels/internal/reference/reference_ops.h"
 #include "tensorflow/lite/kernels/internal/tensor.h"
@@ -43,6 +43,8 @@ TfLiteStatus Prepare(TfLiteContext* context, TfLiteNode* node) {
                     GetOutputSafe(context, node, kOutputTensor, &output));
 
   switch (params->type) {
+    case kTfLiteBFloat16:
+    case kTfLiteFloat16:
     case kTfLiteFloat32:
     case kTfLiteUInt8:
     case kTfLiteInt8:
@@ -50,6 +52,7 @@ TfLiteStatus Prepare(TfLiteContext* context, TfLiteNode* node) {
     case kTfLiteInt64:
     case kTfLiteInt32:
     case kTfLiteString:
+    case kTfLiteBool:
       break;
     default:
       TF_LITE_KERNEL_LOG(context,
@@ -60,6 +63,7 @@ TfLiteStatus Prepare(TfLiteContext* context, TfLiteNode* node) {
   switch (indices->type) {
     case kTfLiteInt64:
     case kTfLiteInt32:
+    case kTfLiteInt16:
       break;
     default:
       TF_LITE_KERNEL_LOG(context,
@@ -134,33 +138,28 @@ TfLiteStatus EvalGatherNd(TfLiteContext* context, const TfLiteTensor* params,
   TF_LITE_ENSURE(context, indices_has_only_positive_elements);
 
   TfLiteStatus status = kTfLiteError;
-  switch (params->type) {
-    case kTfLiteFloat32:
-      status = GatherNd<float, IndicesT>(params, indices, output);
-      break;
-    case kTfLiteUInt8:
-      status = GatherNd<uint8_t, IndicesT>(params, indices, output);
-      break;
-    case kTfLiteInt8:
-      status = GatherNd<int8_t, IndicesT>(params, indices, output);
-      break;
-    case kTfLiteInt16:
-      status = GatherNd<int16_t, IndicesT>(params, indices, output);
-      break;
-    case kTfLiteInt32:
-      status = GatherNd<int32_t, IndicesT>(params, indices, output);
-      break;
-    case kTfLiteInt64:
-      status = GatherNd<int64_t, IndicesT>(params, indices, output);
-      break;
-    case kTfLiteString:
-      status = GatherNdString<IndicesT>(params, indices, output);
-      break;
-    default:
-      TF_LITE_KERNEL_LOG(context,
-                         "Params type '%s' are not supported by gather_nd.",
-                         TfLiteTypeGetName(params->type));
-      return kTfLiteError;
+  if (params->type == kTfLiteString) {
+    status = GatherNdString<IndicesT>(params, indices, output);
+  } else {
+    switch (TfLiteTypeGetSizeBits(params->type)) {
+      case 8:
+        status = GatherNd<uint8_t, IndicesT>(params, indices, output);
+        break;
+      case 16:
+        status = GatherNd<int16_t, IndicesT>(params, indices, output);
+        break;
+      case 32:
+        status = GatherNd<int32_t, IndicesT>(params, indices, output);
+        break;
+      case 64:
+        status = GatherNd<int64_t, IndicesT>(params, indices, output);
+        break;
+      default:
+        TF_LITE_KERNEL_LOG(context,
+                           "Params type '%s' are not supported by gather_nd.",
+                           TfLiteTypeGetName(params->type));
+        return kTfLiteError;
+    }
   }
   if (status != kTfLiteOk) {
     TF_LITE_KERNEL_LOG(context, "gather_nd index out of bounds");
@@ -184,6 +183,8 @@ TfLiteStatus Eval(TfLiteContext* context, TfLiteNode* node) {
                      NumElements(params) > 0);
 
   switch (indices->type) {
+    case kTfLiteInt16:
+      return EvalGatherNd<int16_t>(context, params, indices, output);
     case kTfLiteInt32:
       return EvalGatherNd<int32_t>(context, params, indices, output);
     case kTfLiteInt64:

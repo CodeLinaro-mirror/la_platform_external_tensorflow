@@ -14,10 +14,13 @@ limitations under the License.
 ==============================================================================*/
 #include "tensorflow/core/example/feature_util.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "absl/strings/string_view.h"
+#include "absl/types/span.h"
 #include "tensorflow/core/example/example.pb.h"
 #include "tensorflow/core/platform/test.h"
 #include "tensorflow/core/platform/types.h"
@@ -49,6 +52,18 @@ TEST(GetFeatureValuesInt64Test, ReadsASingleValueFromFeature) {
   EXPECT_EQ(42, values.Get(0));
 }
 
+TEST(GetFeatureValuesInt64Test, ReadsASingleValueFromSequenceExampleContext) {
+  SequenceExample example;
+  (*example.mutable_context()->mutable_feature())["tag"]
+      .mutable_int64_list()
+      ->add_value(42);
+
+  auto tag = GetFeatureValues<protobuf_int64>("tag", example);
+
+  ASSERT_EQ(1, tag.size());
+  EXPECT_EQ(42, tag.Get(0));
+}
+
 TEST(GetFeatureValuesInt64Test, WritesASingleValue) {
   Example example;
 
@@ -68,6 +83,15 @@ TEST(GetFeatureValuesInt64Test, WritesASingleValueToFeature) {
   EXPECT_EQ(42, feature.int64_list().value(0));
 }
 
+TEST(GetFeatureValuesInt64Test, WritesASingleValueToSequenceExample) {
+  SequenceExample example;
+
+  GetFeatureValues<protobuf_int64>("tag", &example)->Add(42);
+
+  ASSERT_EQ(1, example.context().feature().at("tag").int64_list().value_size());
+  EXPECT_EQ(42, example.context().feature().at("tag").int64_list().value(0));
+}
+
 TEST(GetFeatureValuesInt64Test, CheckUntypedFieldExistence) {
   Example example;
   ASSERT_FALSE(HasFeature("tag", example));
@@ -75,6 +99,15 @@ TEST(GetFeatureValuesInt64Test, CheckUntypedFieldExistence) {
   GetFeatureValues<protobuf_int64>("tag", &example)->Add(0);
 
   EXPECT_TRUE(HasFeature("tag", example));
+}
+
+TEST(GetFeatureValuesInt64Test, CheckUntypedFieldExistenceForSequenceExample) {
+  SequenceExample seq_example;
+  ASSERT_FALSE(HasFeature("tag", seq_example));
+
+  GetFeatureValues<protobuf_int64>("tag", &seq_example)->Add(0);
+
+  EXPECT_TRUE(HasFeature("tag", seq_example));
 }
 
 TEST(GetFeatureValuesInt64Test, CheckTypedFieldExistence) {
@@ -87,6 +120,20 @@ TEST(GetFeatureValuesInt64Test, CheckTypedFieldExistence) {
 
   EXPECT_TRUE(HasFeature<protobuf_int64>("tag", example));
   auto tag_ro = GetFeatureValues<protobuf_int64>("tag", example);
+  ASSERT_EQ(1, tag_ro.size());
+  EXPECT_EQ(42, tag_ro.Get(0));
+}
+
+TEST(GetFeatureValuesInt64Test, CheckTypedFieldExistenceForSequenceExample) {
+  SequenceExample sequence_example;
+
+  GetFeatureValues<float>("tag", &sequence_example)->Add(3.14);
+  ASSERT_FALSE(HasFeature<protobuf_int64>("tag", sequence_example));
+
+  GetFeatureValues<protobuf_int64>("tag", &sequence_example)->Add(42);
+
+  EXPECT_TRUE(HasFeature<protobuf_int64>("tag", sequence_example));
+  auto tag_ro = GetFeatureValues<protobuf_int64>("tag", sequence_example);
   ASSERT_EQ(1, tag_ro.size());
   EXPECT_EQ(42, tag_ro.Get(0));
 }
@@ -128,6 +175,18 @@ TEST(GetFeatureValuesFloatTest, ReadsASingleValue) {
   EXPECT_NEAR(3.14, tag.Get(0), kTolerance);
 }
 
+TEST(GetFeatureValuesFloatTest, ReadsASingleValueFromSequenceExample) {
+  SequenceExample example;
+  (*example.mutable_context()->mutable_feature())["tag"]
+      .mutable_float_list()
+      ->add_value(3.14);
+
+  auto tag = GetFeatureValues<float>("tag", example);
+
+  ASSERT_EQ(1, tag.size());
+  EXPECT_NEAR(3.14, tag.Get(0), kTolerance);
+}
+
 TEST(GetFeatureValuesFloatTest, WritesASingleValueToFeature) {
   Feature feature;
 
@@ -146,6 +205,16 @@ TEST(GetFeatureValuesFloatTest, WritesASingleValue) {
             example.features().feature().at("tag").float_list().value_size());
   EXPECT_NEAR(3.14,
               example.features().feature().at("tag").float_list().value(0),
+              kTolerance);
+}
+
+TEST(GetFeatureValuesFloatTest, WritesASingleValueToSequenceExample) {
+  SequenceExample example;
+
+  GetFeatureValues<float>("tag", &example)->Add(3.14);
+
+  ASSERT_EQ(1, example.context().feature().at("tag").float_list().value_size());
+  EXPECT_NEAR(3.14, example.context().feature().at("tag").float_list().value(0),
               kTolerance);
 }
 
@@ -199,6 +268,18 @@ TEST(GetFeatureValuesStringTest, ReadsASingleValue) {
   EXPECT_EQ("FOO", tag.Get(0));
 }
 
+TEST(GetFeatureValuesStringTest, ReadsASingleValueFromSequenceExample) {
+  SequenceExample example;
+  (*example.mutable_context()->mutable_feature())["tag"]
+      .mutable_bytes_list()
+      ->add_value("FOO");
+
+  auto tag = GetFeatureValues<std::string>("tag", example);
+
+  ASSERT_EQ(1, tag.size());
+  EXPECT_EQ("FOO", tag.Get(0));
+}
+
 TEST(GetFeatureValuesStringTest, WritesASingleValueToFeature) {
   Feature feature;
 
@@ -217,6 +298,15 @@ TEST(GetFeatureValuesStringTest, WritesASingleValue) {
             example.features().feature().at("tag").bytes_list().value_size());
   EXPECT_EQ("FOO",
             example.features().feature().at("tag").bytes_list().value(0));
+}
+
+TEST(GetFeatureValuesStringTest, WritesASingleValueSequenceExample) {
+  SequenceExample example;
+
+  *GetFeatureValues<std::string>("tag", &example)->Add() = "FOO";
+
+  ASSERT_EQ(1, example.context().feature().at("tag").bytes_list().value_size());
+  EXPECT_EQ("FOO", example.context().feature().at("tag").bytes_list().value(0));
 }
 
 TEST(GetFeatureValuesStringTest, CheckTypedFieldExistence) {
@@ -367,9 +457,9 @@ TEST(AppendFeatureValuesTest, StringValuesUsingInitializerList) {
 TEST(AppendFeatureValuesTest, StringVariablesUsingInitializerList) {
   Example example;
 
-  string string1("FOO");
-  string string2("BAR");
-  string string3("BAZ");
+  std::string string1("FOO");
+  std::string string2("BAR");
+  std::string string3("BAZ");
 
   AppendFeatureValues({string1, string2, string3}, "tag", &example);
 
@@ -409,6 +499,56 @@ TEST(AppendFeatureValuesTest, StringViewVariablesUsingIterators) {
   EXPECT_EQ("FOO", tag_ro.Get(0));
   EXPECT_EQ("BAR", tag_ro.Get(1));
   EXPECT_EQ("BAZ", tag_ro.Get(2));
+}
+
+TEST(ExtendAndGetSpanTest, FloatValues) {
+  Example example;
+
+  Feature* feature = GetFeature("tag", &example);
+
+  constexpr float kDefaultValue = -1.0f;
+
+  absl::Span<float> values = ExtendAndGetSpan(feature, 3, kDefaultValue);
+  EXPECT_EQ(values.size(), 3);
+  EXPECT_EQ(values[0], kDefaultValue);
+  EXPECT_EQ(values[1], kDefaultValue);
+  EXPECT_EQ(values[2], kDefaultValue);
+
+  // Also verify if writing elements to the span is effective.
+
+  values[0] = 10.1;
+  values[1] = 20.2;
+  values[2] = 30.3;
+
+  auto tag_ro = GetFeatureValues<float>("tag", example);
+  EXPECT_EQ(values[0], tag_ro.Get(0));
+  EXPECT_EQ(values[1], tag_ro.Get(1));
+  EXPECT_EQ(values[2], tag_ro.Get(2));
+}
+
+TEST(ExtendAndGetSpanTest, Int64Values) {
+  Example example;
+
+  Feature* feature = GetFeature("tag", &example);
+
+  constexpr int64_t kDefaultValue = -1;
+
+  absl::Span<int64_t> values = ExtendAndGetSpan(feature, 3, kDefaultValue);
+  EXPECT_EQ(values.size(), 3);
+  EXPECT_EQ(values[0], kDefaultValue);
+  EXPECT_EQ(values[1], kDefaultValue);
+  EXPECT_EQ(values[2], kDefaultValue);
+
+  // Also verify if writing elements to the span is effective.
+
+  values[0] = 10;
+  values[1] = 20;
+  values[2] = 30;
+
+  auto tag_ro = GetFeatureValues<protobuf_int64>("tag", example);
+  EXPECT_EQ(values[0], tag_ro.Get(0));
+  EXPECT_EQ(values[1], tag_ro.Get(1));
+  EXPECT_EQ(values[2], tag_ro.Get(2));
 }
 
 TEST(GetFeatureTest, WritesAVectorToFeature) {
@@ -681,6 +821,48 @@ TEST(SequenceExampleTest, SetFeatureValuesWithInitializerList) {
       "}\n",
       &expected_proto);
   EXPECT_EQ(se.DebugString(), expected_proto.DebugString());
+}
+
+TEST(MaybeGetFeatureValuesTest, ReturnsNullPtr) {
+  const Example example;
+  auto tag = MaybeGetFeatureValues<protobuf_int64>("tag", example);
+  ASSERT_EQ(tag, nullptr);
+}
+
+TEST(MaybeGetFeatureValuesTest, ReadsASingleInt) {
+  Example example;
+  (*example.mutable_features()->mutable_feature())["tag"]
+      .mutable_int64_list()
+      ->add_value(42);
+
+  auto tag = MaybeGetFeatureValues<protobuf_int64>("tag", example);
+
+  ASSERT_EQ(1, tag->size());
+  EXPECT_EQ(42, tag->Get(0));
+}
+
+TEST(MaybeGetFeatureValuesTest, ReadsASingleFloat) {
+  Example example;
+  (*example.mutable_features()->mutable_feature())["tag"]
+      .mutable_float_list()
+      ->add_value(0.3);
+
+  auto tag = MaybeGetFeatureValues<float>("tag", example);
+
+  ASSERT_EQ(1, tag->size());
+  EXPECT_FLOAT_EQ(0.3, tag->Get(0));
+}
+
+TEST(MaybeGetFeatureValuesTest, ReadsASingleString) {
+  Example example;
+  (*example.mutable_features()->mutable_feature())["tag"]
+      .mutable_bytes_list()
+      ->add_value("entry");
+
+  auto tag = MaybeGetFeatureValues<std::string>("tag", example);
+
+  ASSERT_EQ(1, tag->size());
+  EXPECT_EQ("entry", tag->Get(0));
 }
 
 }  // namespace

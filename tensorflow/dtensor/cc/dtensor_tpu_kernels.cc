@@ -20,6 +20,12 @@ limitations under the License.
 #include "absl/time/time.h"
 #include "tensorflow/c/tf_status.h"
 #include "tensorflow/c/tf_status_helper.h"
+#include "xla/stream_executor/tpu/c_api_decl.h"
+#include "xla/stream_executor/tpu/status_helper.h"
+#include "xla/stream_executor/tpu/tpu_api.h"
+#include "xla/stream_executor/tpu/tpu_ops_c_api.h"
+#include "xla/stream_executor/tpu/tpu_platform.h"
+#include "xla/stream_executor/tpu/tpu_topology.h"
 #include "tensorflow/core/framework/collective.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/op_requires.h"
@@ -32,14 +38,9 @@ limitations under the License.
 #include "tensorflow/core/tpu/kernels/tpu_mesh_state_interface.h"
 #include "tensorflow/core/tpu/kernels/tpu_op_consts.h"
 #include "tensorflow/core/tpu/kernels/tpu_pod_state.h"
-#include "tensorflow/core/tpu/tpu_api.h"
 #include "tensorflow/core/tpu/tpu_configuration.h"
-#include "tensorflow/core/tpu/tpu_ops_c_api.h"
 #include "tensorflow/dtensor/cc/dstatus.h"
 #include "tensorflow/dtensor/cc/tpu_system_interface.h"
-#include "tensorflow/stream_executor/tpu/c_api_decl.h"
-#include "tensorflow/stream_executor/tpu/tpu_platform.h"
-#include "tensorflow/stream_executor/tpu/tpu_topology.h"
 
 // Timeout for waiting for TPU devices to appear.
 const absl::Duration dtensor_tpu_init_retry_timeout = absl::Seconds(30);
@@ -51,18 +52,18 @@ namespace dtensor {
 // Returns OK if the deletion succeeded, or if the resource was not found. Else
 // return the deletion error.
 template <class ResourceT>
-Status DeleteIfExists(ResourceMgr* resource_manager,
-                      const char* resource_name) {
+absl::Status DeleteIfExists(ResourceMgr* resource_manager,
+                            const char* resource_name) {
   VLOG(1) << "Removing resource " << resource_name << " if it exists";
-  Status status = resource_manager->Delete<ResourceT>(
+  absl::Status status = resource_manager->Delete<ResourceT>(
       resource_manager->default_container(), resource_name);
   if (status.ok()) {
     VLOG(1) << "Removed existing resource " << resource_name;
-    return OkStatus();
+    return absl::OkStatus();
   }
   if (status.code() == error::NOT_FOUND) {
     VLOG(1) << "No resource " << resource_name << " to remove";
-    return OkStatus();
+    return absl::OkStatus();
   }
   VLOG(1) << "Error removing resource " << resource_name << " : " << status;
   return status;
@@ -71,12 +72,15 @@ Status DeleteIfExists(ResourceMgr* resource_manager,
 class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
  public:
   explicit ConfigureAndInitializeGlobalTPUOpKernel(OpKernelConstruction* ctx)
-      : OpKernel(ctx) {}
+      : OpKernel(ctx) {
+    OP_REQUIRES_OK(
+        ctx, ctx->GetAttr("use_tfrt_host_runtime", &use_tfrt_host_runtime_));
+  }
   void Compute(OpKernelContext* ctx) override {
     LOG(INFO) << "ConfigureAndInitializeGlobalTPUOpKernel op";
 
     ResourceMgr* rmgr = GetTPUConfigResourceMgr();
-    std::vector<int32> core_id_output_vec;
+    std::vector<int32_t> core_id_output_vec;
     auto retry_timeout = dtensor_tpu_init_retry_timeout;
 
     TpuSystemInterface* tpu_system = GetPreferredTpuSystem();
@@ -86,8 +90,10 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
                                              &core_id_output_vec));
     } else {
       VLOG(1) << "Initializing a preferred TPU system.";
-      OP_REQUIRES_OK(ctx, tpu_system->Initialize(ctx, rmgr, retry_timeout,
-                                                 &core_id_output_vec));
+      OP_REQUIRES_OK(ctx,
+                     tpu_system->Initialize(
+                         ctx, rmgr, retry_timeout, &core_id_output_vec,
+                         /*use_tfrt_host_runtime=*/use_tfrt_host_runtime_));
     }
 
     if (VLOG_IS_ON(1)) {
@@ -106,13 +112,13 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
             0, TensorShape({static_cast<long long>(core_id_output_vec_size)}),
             &ctx_output));
     for (size_t i = 0; i < core_id_output_vec_size; ++i) {
-      ctx_output->flat<int32>()(i) = core_id_output_vec[i];
+      ctx_output->flat<int32_t>()(i) = core_id_output_vec[i];
     }
 
     LOG(INFO) << "ConfigureAndInitializeGlobalTPUOpKernel done";
   }
 
-  ~ConfigureAndInitializeGlobalTPUOpKernel() override {}
+  ~ConfigureAndInitializeGlobalTPUOpKernel() override = default;
 
  private:
   // ConfigureAndInitializeGlobalTPUOpKernel is neither copyable nor movable.
@@ -121,9 +127,11 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
   ConfigureAndInitializeGlobalTPUOpKernel& operator=(
       const ConfigureAndInitializeGlobalTPUOpKernel&) = delete;
 
-  static Status InitializeInternal(OpKernelContext* ctx, ResourceMgr* rmgr,
-                                   absl::Duration retry_timeout,
-                                   std::vector<int32>* core_id_output_vec) {
+  bool use_tfrt_host_runtime_;
+
+  static absl::Status InitializeInternal(
+      OpKernelContext* ctx, ResourceMgr* rmgr, absl::Duration retry_timeout,
+      std::vector<int32_t>* core_id_output_vec) {
     // Reset the TPU embedding engine interface if we are not the master.
     // We need to reset the interface before initializing the host because the
     // resetting process reset the TPU platform.
@@ -139,25 +147,25 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
     // Initialize global tpu and set `TPUHostConfiguration` with TPU topology.
     auto* tpu_platform = tpu::TpuPlatformInterface::GetRegisteredPlatform();
     if (tpu_platform == nullptr) {
-      return errors::Internal("Could not find registered TPU system.");
+      return absl::InternalError("Could not find registered TPU system.");
     }
 
     auto start = absl::Now();
-    auto init_status = OkStatus();
+    auto init_status = absl::OkStatus();
 
     // Keep trying to initialize underlying TPU system until either TPU system
     // is initialized or initialization times out.
     while (!tpu_platform->Initialized() &&
            (absl::Now() - start < retry_timeout)) {
       VLOG(1) << "Initializaing global TPU system.";
-      init_status = tpu_platform->Initialize({});
+      init_status = tpu_platform->Initialize();
     }
     if (!tpu_platform->Initialized()) {
-      return errors::Unavailable("Unable to initialize TPU system.");
+      return absl::UnavailableError("Unable to initialize TPU system.");
     }
 
     std::string host_config_serialized;
-    std::vector<int32> num_device_per_host;
+    std::vector<int32_t> num_device_per_host;
     const auto tpu_topology = tpu_platform->topology();
     num_device_per_host.reserve(tpu_topology.HostCount());
     for (int i = 0; i < tpu_topology.HostCount(); ++i) {
@@ -174,7 +182,8 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
     int32_t* device_id_output = nullptr;
     auto cleanup = absl::MakeCleanup([&status, &device_id_output]() {
       TF_DeleteStatus(status);
-      tpu::OpsApiFn()->TpuConfigurationApi_FreeInt32ArrayFn(device_id_output);
+      stream_executor::tpu::OpsApiFn()->TpuConfigurationApi_FreeInt32ArrayFn(
+          device_id_output);
     });
 
     InitializeHostForDistributedTpuOp_DoWork_Params params;
@@ -188,7 +197,8 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
     params.core_id_output = &device_id_output;
     params.status = status;
 
-    tpu::OpsApiFn()->InitializeHostForDistributedTpuOp_DoWorkFn(&params);
+    stream_executor::tpu::OpsApiFn()
+        ->InitializeHostForDistributedTpuOp_DoWorkFn(&params);
     TF_RETURN_IF_ERROR(StatusFromTF_Status(status));
     for (size_t i = 0; i < device_id_output_size; ++i) {
       core_id_output_vec->push_back(device_id_output[i]);
@@ -199,7 +209,7 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
     auto delete_status = rmgr->Delete<tpu::TpuMeshStateInterface>(
         rmgr->default_container(), tpu::kTpuMeshStateInterfaceResourceName);
     if (!delete_status.ok() && delete_status.code() != error::NOT_FOUND) {
-      return errors::InvalidArgument(
+      return absl::InvalidArgumentError(
           "Failed to delete mesh interface. Please try initializing "
           "again once all TPU devices are allocated.");
     }
@@ -210,7 +220,7 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
                                     tpu_mesh));
 
     VLOG(1) << "Removing existing proto compilation cache lookup if it exists";
-    Status resource_delete_status =
+    absl::Status resource_delete_status =
         rmgr->Delete<tpu::TpuCompilationCacheLookup>(
             rmgr->default_container(), tpu::kCompiledProtoCacheResourceName);
 
@@ -232,7 +242,7 @@ class ConfigureAndInitializeGlobalTPUOpKernel : public OpKernel {
                      tpu::kTpuEmbeddingEngineStateInterfaceResourceName,
                      tpu::TpuEmbeddingEngineStateInterface::Create()));
 
-    return OkStatus();
+    return absl::OkStatus();
   }
 };
 
@@ -243,7 +253,7 @@ class ShutdownTPUSystemOpKernel : public OpKernel {
   void Compute(OpKernelContext* ctx) override {
     LOG(INFO) << "ShutdownTPUSystemOpKernel op";
 
-    Status status;
+    absl::Status status;
     TpuSystemInterface* tpu_system = GetPreferredTpuSystem();
     if (tpu_system == nullptr) {
       VLOG(1) << "Shutting down the default TPU system.";
@@ -251,7 +261,7 @@ class ShutdownTPUSystemOpKernel : public OpKernel {
       // down the tpu::System.
       auto* tpu_platform = tpu::TpuPlatformInterface::GetRegisteredPlatform();
       OP_REQUIRES(ctx, tpu_platform != nullptr,
-                  errors::Internal("Could not find registered TPU system."));
+                  absl::InternalError("Could not find registered TPU system."));
 
       status = tpu_platform->Reset(/*only_tear_down=*/true,
                                    /*reason=*/"ShutdownSystem");
@@ -278,13 +288,16 @@ class SetGlobalTPUArrayOpKernel : public OpKernel {
       : OpKernel(ctx) {}
   void Compute(OpKernelContext* ctx) override {
     VLOG(1) << "SetGlobalTPUArrayOpKernel op";
+    OP_REQUIRES(ctx, TensorShapeUtils::IsScalar(ctx->input(0).shape()),
+                absl::InvalidArgumentError(
+                    absl::StrCat("Expected argument 0 to be a scalar. Received",
+                                 ctx->input(0).DebugString())));
     auto tpu_topology = ctx->input(0).scalar<tstring>()();
-    TF_Status* status = TF_NewStatus();
 
-    tpu::OpsApiFn()->SetGlobalTPUArrayOp_DoWorkFn(tpu_topology.size(),
-                                                  tpu_topology.data(), status);
-    OP_REQUIRES_OK(ctx, StatusFromTF_Status(status));
-    TF_DeleteStatus(status);
+    StatusHelper status;
+    stream_executor::tpu::OpsApiFn()->SetGlobalTPUArrayOp_DoWorkFn(
+        tpu_topology.size(), tpu_topology.data(), status.c_status);
+    OP_REQUIRES_OK(ctx, status.status());
 
     VLOG(1) << "SetGlobalTPUArrayOpKernel done";
   }
