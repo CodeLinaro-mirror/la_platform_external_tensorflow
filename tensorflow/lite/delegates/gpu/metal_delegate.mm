@@ -30,8 +30,8 @@ limitations under the License.
 #include "absl/container/flat_hash_set.h"
 #include "absl/types/span.h"
 #include "tensorflow/lite/builtin_ops.h"
-#include "tensorflow/lite/c/common.h"
 #include "tensorflow/lite/context_util.h"
+#include "tensorflow/lite/core/c/common.h"
 #include "tensorflow/lite/delegates/gpu/common/convert.h"
 #include "tensorflow/lite/delegates/gpu/common/gpu_info.h"
 #include "tensorflow/lite/delegates/gpu/common/model.h"
@@ -109,7 +109,6 @@ class GpuAlarmClock {
       command_queue_ = command_queue;
       device_ = [command_queue_ device];
       total_alarms_ = 1;
-      NSString* error;
       id<MTLComputePipelineState> program;
       // TODO(impjdi): Properly handle returned status.
       CreateComputeProgram(device_,
@@ -189,7 +188,6 @@ class Delegate {
             output_buffer[0] = value;
           }
         )";
-      NSString* error;
       id<MTLComputePipelineState> signal_program;
       // TODO(impjdi): Properly handle returned status.
       CreateComputeProgram(metal_device_, code, "ComputeFunction", {}, &signal_program)
@@ -298,10 +296,12 @@ class Delegate {
       if (IsConstantTensor(tensor)) continue;
       // For quantized models, actual inputs of GPU graph are float tensors, so the 8-bit inputs
       // to the delegate kernel need to be dequantized berfore feeding to the GPU graph.
-      if (options_.enable_quantization &&
-          quant_conversion_map_.find(tensor_index) != quant_conversion_map_.end()) {
-        tensor_index = quant_conversion_map_[tensor_index];
-        tensor = &context->tensors[tensor_index];
+      if (options_.enable_quantization) {
+        auto it = quant_conversion_map_.find(tensor_index);
+        if (it != quant_conversion_map_.end()) {
+          tensor_index = it->second;
+          tensor = &context->tensors[tensor_index];
+        }
       }
       const auto* input = find_value(tensor_index);
       if (!input || tensor->type != TfLiteType::kTfLiteFloat32) {
@@ -323,10 +323,12 @@ class Delegate {
       if (IsConstantTensor(tensor)) continue;
       // For quantized models, actual outputs of GPU graph are float tensors, so they should be
       // quantized to be the 8-bit outputs of delegate.
-      if (options_.enable_quantization &&
-          quant_conversion_map_.find(tensor_index) != quant_conversion_map_.end()) {
-        tensor_index = quant_conversion_map_[tensor_index];
-        tensor = &context->tensors[tensor_index];
+      if (options_.enable_quantization) {
+        auto it = quant_conversion_map_.find(tensor_index);
+        if (it  != quant_conversion_map_.end()) {
+          tensor_index = quant_conversion_map_[tensor_index];
+          tensor = &context->tensors[tensor_index];
+        }
       }
       const auto* output = find_value(tensor_index);
       if (!output || tensor->type != TfLiteType::kTfLiteFloat32) {
@@ -339,7 +341,8 @@ class Delegate {
       tensor->delegate = &delegate_;
     }
 
-    std::string device_name = std::string([[metal_device_ name] UTF8String]);
+    auto utf8_name = [[metal_device_ name] UTF8String];
+    const std::string device_name = utf8_name != nil ? utf8_name : "";
     GpuInfo gpu_info;
     GetGpuInfoFromDeviceDescription(device_name, GpuApi::kMetal, &gpu_info);
     size_t storage_type_size;

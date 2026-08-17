@@ -1,0 +1,58 @@
+package {
+    default_applicable_licenses: ["external_tensorflow_license"],
+}
+
+cc_library_static {
+    name: "xla_tsl_proto_cpp_lite",
+    proto: {
+        export_proto_headers: true,
+        canonical_path_from_root: false,
+        type: "lite",
+        include_dirs: ["external/protobuf/src"],
+        local_include_dirs: [
+            "third_party/tsl",
+            ".",
+        ],
+    },
+    srcs: [
+        "xla/**/*.proto",
+    ],
+    static_libs: [
+        "libprotobuf-cpp-lite-ndk",
+        "tsl_profiler_proto_cpp_lite",
+    ],
+    export_static_lib_headers: [
+        "tsl_profiler_proto_cpp_lite",
+    ],
+    sdk_version: "current",
+    stl: "libc++_static",
+    min_sdk_version: "33",
+    apex_available: ["com.android.ondevicepersonalization"],
+}
+
+java_library_static {
+    name: "xla_tsl_proto_java_lite",
+    srcs: [
+        "xla/**/*.proto",
+        ":libprotobuf-internal-protos-no-protoc",
+    ],
+    proto: {
+        canonical_path_from_root: false,
+        include_dirs: [
+            "external/protobuf/src",
+            "external/protobuf/java",
+        ],
+        type: "lite",
+        local_include_dirs: [
+            "third_party/tsl",
+            ".",
+        ],
+    },
+    static_libs: [
+        "libprotobuf-java-lite",
+        "tsl_profiler_proto_java_lite",
+    ],
+    sdk_version: "current",
+    min_sdk_version: "33",
+    apex_available: ["com.android.ondevicepersonalization"],
+}

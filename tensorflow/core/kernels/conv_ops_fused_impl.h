@@ -39,12 +39,10 @@ limitations under the License.
 #endif  // GOOGLE_CUDA
 
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
-#include "absl/strings/str_cat.h"
-#include "absl/strings/str_join.h"
-#include "absl/strings/substitute.h"
 #include "tensorflow/core/framework/bounds_check.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/register_types.h"
@@ -60,14 +58,14 @@ limitations under the License.
 
 #if GOOGLE_CUDA
 #include "third_party/gpus/cudnn/cudnn.h"
+#include "xla/stream_executor/gpu/gpu_asm_opts.h"
+#include "xla/stream_executor/gpu/redzone_allocator.h"
+#include "xla/stream_executor/integrations/tf_allocator_adapter.h"
 #include "tensorflow/core/kernels/conv_ops_gpu.h"
 #include "tensorflow/core/platform/stream_executor.h"
 #include "tensorflow/core/util/autotune_maps/conv_autotune_maps.h"
 #include "tensorflow/core/util/autotune_maps/conv_parameters.h"
 #include "tensorflow/core/util/proto/proto_utils.h"
-#include "tensorflow/stream_executor/gpu/gpu_asm_opts.h"
-#include "tensorflow/stream_executor/gpu/redzone_allocator.h"
-#include "tensorflow/stream_executor/tf_allocator_adapter.h"
 #endif  // GOOGLE_CUDA
 
 namespace tensorflow {
@@ -214,15 +212,17 @@ struct LaunchFusedConv2DOp<CPUDevice, T> {
                   const FusedComputationArgs& fusion_args,
                   const Conv2DParameters& params,
                   const Conv2DDimensions& dimensions, Tensor* output) {
-    OP_REQUIRES(context, dimensions.in_depth == filter.dim_size(2),
-                errors::Unimplemented("Fused conv implementation does not "
-                                      "support grouped convolutions for now."));
-    OP_REQUIRES(context, params.data_format == FORMAT_NHWC,
-                errors::Unimplemented("Fused conv implementation only supports "
-                                      "NHWC tensor format for now."));
+    OP_REQUIRES(
+        context, dimensions.in_depth == filter.dim_size(2),
+        absl::UnimplementedError("Fused conv implementation does not "
+                                 "support grouped convolutions for now."));
+    OP_REQUIRES(
+        context, params.data_format == FORMAT_NHWC,
+        absl::UnimplementedError("Fused conv implementation only supports "
+                                 "NHWC tensor format for now."));
     OP_REQUIRES(context, DataTypeToEnum<T>::value != DT_HALF,
-                errors::Unimplemented("Fused conv implementation with half "
-                                      "precision is not supported on CPU."));
+                absl::UnimplementedError("Fused conv implementation with half "
+                                         "precision is not supported on CPU."));
 
     BiasAddArgs<T> bias_add_args;
     if (BiasAddArgs<T>::IsSupported(fusion)) {
@@ -255,10 +255,8 @@ struct LaunchFusedConv2DOp<CPUDevice, T> {
 
     switch (fusion) {
       case FusedComputationType::kUndefined:
-        OP_REQUIRES_OK(context, errors::Internal("Fusion type is undefined"));
-        break;
-      case FusedComputationType::kBiasAddWithGeluApproximate:
-        OP_REQUIRES_OK(context, errors::Internal("Fusion type is unsupported"));
+        OP_REQUIRES_OK(context,
+                       absl::InternalError("Fusion type is undefined"));
         break;
       case FusedComputationType::kBiasAdd:
         conv2d(WithBiasAdd<T>(bias_add_args), context, input, filter, output);
@@ -304,9 +302,19 @@ struct LaunchFusedConv2DOp<CPUDevice, T> {
                                            fused_batch_norm_args),
                context, input, filter, output);
         break;
+      default:
+        OP_REQUIRES_OK(context,
+                       absl::InternalError("Fusion type is unsupported"));
+        break;
     }
   }
 };
+
+template <>
+struct LaunchFusedConv2DOp<CPUDevice, int8_t>;
+
+template <>
+struct LaunchFusedConv2DOp<CPUDevice, qint8>;
 
 #if GOOGLE_CUDA
 
@@ -329,26 +337,27 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
     OP_REQUIRES(
         context,
         params.data_format == FORMAT_NHWC || params.data_format == FORMAT_NCHW,
-        errors::Unimplemented("Fused conv implementation only supports "
-                              "NHWC and HCHW tensor formats for now."));
+        absl::UnimplementedError("Fused conv implementation only supports "
+                                 "NHWC and HCHW tensor formats for now."));
 
     auto* stream = context->op_device_context()->stream();
-    OP_REQUIRES(context, stream, errors::Internal("No GPU stream available."));
-    OP_REQUIRES(
-        context, use_cudnn,
-        errors::Unimplemented("FusedConv2D for GPU is not currently supported "
-                              "without cudnn"));
+    OP_REQUIRES(context, stream,
+                absl::InternalError("No GPU stream available."));
+    OP_REQUIRES(context, use_cudnn,
+                absl::UnimplementedError(
+                    "FusedConv2D for GPU is not currently supported "
+                    "without cudnn"));
 
     bool is_supported_activation =
         fusion == FusedComputationType::kBiasAddWithRelu ||
         fusion == FusedComputationType::kBiasAddWithRelu6 ||
         fusion == FusedComputationType::kBiasAddWithElu ||
         fusion == FusedComputationType::kBiasAddWithLeakyRelu;
-    OP_REQUIRES(
-        context, is_supported_activation,
-        errors::Unimplemented("FusedConv2D implementation only supports "
-                              "fusing with `BiasAdd + Relu|Relu6|Elu|LeakyRlue`"
-                              " for now."));
+    OP_REQUIRES(context, is_supported_activation,
+                absl::UnimplementedError(
+                    "FusedConv2D implementation only supports "
+                    "fusing with `BiasAdd + Relu|Relu6|Elu|LeakyRlue`"
+                    " for now."));
 
     Tensor input = input_param;
 
@@ -369,11 +378,12 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
     // Bias of the following dimensions: [ output_depth ]
     const Tensor& bias = context->input(2);
     OP_REQUIRES(context, bias.dims() == 1,
-                errors::InvalidArgument("bias must be 1-dimensional",
-                                        bias.shape().DebugString()));
+                absl::InvalidArgumentError(absl::StrCat(
+                    "bias must be 1-dimensional", bias.shape().DebugString())));
     OP_REQUIRES(context, bias.dim_size(0) == out_depths,
-                errors::InvalidArgument("bias depth must be equal to out depth",
-                                        bias.shape().DebugString()));
+                absl::InvalidArgumentError(
+                    absl::StrCat("bias depth must be equal to out depth",
+                                 bias.shape().DebugString())));
 
     const int64_t common_padding_rows =
         std::min(dimensions.pad_rows_before, dimensions.pad_rows_after);
@@ -397,12 +407,14 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
           std::abs(dimensions.pad_cols_after - dimensions.pad_cols_before);
       const int64_t new_in_rows = in_rows + padding_rows_diff;
       const int64_t new_in_cols = in_cols + padding_cols_diff;
+      TensorShape transformed_input_shape;
       OP_REQUIRES_OK(context,
-                     context->allocate_temp(
-                         DataTypeToEnum<T>::value,
-                         ShapeFromFormat(params.data_format, in_batch,
-                                         new_in_rows, new_in_cols, in_depths),
-                         &transformed_input));
+                     ShapeFromFormatWithStatus(
+                         params.data_format, in_batch, new_in_rows, new_in_cols,
+                         in_depths, &transformed_input_shape));
+      OP_REQUIRES_OK(context, context->allocate_temp(DataTypeToEnum<T>::value,
+                                                     transformed_input_shape,
+                                                     &transformed_input));
       const int64_t input_pad_top =
           dimensions.pad_rows_before - common_padding_rows;
       const int64_t input_pad_bottom =
@@ -417,7 +429,7 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
           FastBoundsCheck(input_pad_left, std::numeric_limits<int>::max()) &&
           FastBoundsCheck(input_pad_right, std::numeric_limits<int>::max());
       if (!in_bounds) {
-        context->SetStatus(errors::InvalidArgument("Padding is too large."));
+        context->SetStatus(absl::InvalidArgumentError("Padding is too large."));
         return;
       }
       functor::PadInput<GPUDevice, T, int, 4>()(
@@ -434,11 +446,13 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
 
     const bool compute_in_nhwc = DataTypeToEnum<T>::value == DT_HALF &&
                                  stream->GetCudaComputeCapability().IsAtLeast(
-                                     se::CudaComputeCapability::VOLTA);
+                                     se::CudaComputeCapability::kVolta);
     if (!compute_in_nhwc && params.data_format == FORMAT_NHWC) {
       // Convert the input tensor from NHWC to NCHW.
-      TensorShape nchw_shape =
-          ShapeFromFormat(FORMAT_NCHW, in_batch, in_rows, in_cols, in_depths);
+      TensorShape nchw_shape;
+      OP_REQUIRES_OK(
+          context, ShapeFromFormatWithStatus(FORMAT_NCHW, in_batch, in_rows,
+                                             in_cols, in_depths, &nchw_shape));
       if (in_depths > 1) {
         Tensor transformed_input;
         OP_REQUIRES_OK(context,
@@ -523,7 +537,8 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
         .set_layout(compute_data_layout);
 
     Tensor transformed_filter;
-    const auto transform_filter = [&](FilterTensorFormat dst_format) -> Status {
+    const auto transform_filter =
+        [&](FilterTensorFormat dst_format) -> absl::Status {
       VLOG(4) << "Transform filter tensor from " << ToString(FORMAT_HWIO)
               << " to " << ToString(dst_format);
 
@@ -541,7 +556,7 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
           To32Bit(filter.tensor<T, 4>()),
           To32Bit(transformed_filter.tensor<T, 4>()));
 
-      return OkStatus();
+      return absl::OkStatus();
     };
 
     if (compute_in_nhwc) {
@@ -553,12 +568,13 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
     Tensor transformed_output;
     if (!compute_in_nhwc && params.data_format == FORMAT_NHWC) {
       // Only allocate temporary memory when a layout transformation is needed.
-      OP_REQUIRES_OK(context,
-                     context->allocate_temp(
-                         DataTypeToEnum<T>::value,
-                         ShapeFromFormat(FORMAT_NCHW, out_batch, out_rows,
-                                         out_cols, out_depths),
-                         &transformed_output));
+      TensorShape transformed_output_shape;
+      OP_REQUIRES_OK(context, ShapeFromFormatWithStatus(
+                                  FORMAT_NCHW, out_batch, out_rows, out_cols,
+                                  out_depths, &transformed_output_shape));
+      OP_REQUIRES_OK(context, context->allocate_temp(DataTypeToEnum<T>::value,
+                                                     transformed_output_shape,
+                                                     &transformed_output));
     } else {
       transformed_output = *output;
     }
@@ -581,9 +597,9 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
     constexpr double kSideInputScale = 0.0;
     double leakyrelu_alpha = fusion_args.leakyrelu_alpha;
 
-    int device_id = stream->parent()->device_ordinal();
     DataType dtype = input.dtype();
     ConvParameters conv_parameters = {
+        stream->parent(),
         in_batch,                      // batch
         in_depths,                     // in_depths
         {{in_rows,                     // in_rows
@@ -600,7 +616,6 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
         {{common_padding_rows,         // padding_rows
           common_padding_cols}},       // padding_cols
         dtype,                         // tensor datatype
-        device_id,                     // device_id
         conv_desc.group_count(),
         ConvParameters::FusionInfo{kConvScale, kSideInputScale, leakyrelu_alpha,
                                    dnn_activation_mode,  // activation_mode
@@ -618,7 +633,7 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
     auto autotune_entry = std::move(entry_or).value();
 
     DnnScratchAllocator scratch_allocator(ConvolveScratchSize(), context);
-    Status cudnn_launch_status;
+    absl::Status cudnn_launch_status;
     if (!autotune_entry.is_algorithm_config()) {
       auto& runners = autotune_entry.GetOpRunners();
       se::dnn::FusedConvOp::Config config{se::dnn::ConvolutionKind::FORWARD,
@@ -636,14 +651,14 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
                                           dnn_activation_mode};
       auto primary_or = runners.primary->GetOrCreateRunner(config, stream);
       OP_REQUIRES_OK(context, primary_or.status());
-      auto* primary = primary_or.ValueOrDie();
+      auto* primary = primary_or.value();
 
       const se::dnn::FusedConvRunner* no_scratch_fallback = nullptr;
       if (runners.no_scratch_fallback) {
         auto no_scratch_fallback_or =
             runners.no_scratch_fallback->GetOrCreateRunner(config, stream);
         OP_REQUIRES_OK(context, no_scratch_fallback_or.status());
-        no_scratch_fallback = no_scratch_fallback_or.ValueOrDie();
+        no_scratch_fallback = no_scratch_fallback_or.value();
       }
 
       auto runner_and_scratch_or =
@@ -654,11 +669,15 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
       auto& runner =
           *std::get<const se::dnn::FusedConvRunner*>(runner_and_scratch);
       cudnn_launch_status = runner(
-          stream, nullptr, std::get<se::DeviceMemoryBase>(runner_and_scratch),
+          stream, nullptr,
+          std::get<stream_executor::DeviceAddressBase>(runner_and_scratch),
           input_ptr, filter_ptr, side_input_ptr, bias_ptr, output_ptr);
     } else {
-      cudnn_launch_status = stream->FusedConvolveWithAlgorithm(
-          input_desc, input_ptr,            // input
+      auto dnn = stream->parent()->AsDnn();
+      OP_REQUIRES(context, dnn != nullptr,
+                  absl::InternalError("No DNN for stream."));
+      cudnn_launch_status = dnn->FusedConvolveWithAlgorithm(
+          stream, input_desc, input_ptr,    // input
           kConvScale,                       // input_scale
           filter_desc, filter_ptr,          // filter
           conv_desc,                        // conv
@@ -680,6 +699,12 @@ struct LaunchFusedConv2DOp<GPUDevice, T> {
     }
   }
 };
+
+template <>
+struct LaunchFusedConv2DOp<GPUDevice, int8_t>;
+
+template <>
+struct LaunchFusedConv2DOp<GPUDevice, qint8>;
 
 #endif  // GOOGLE_CUDA
 
@@ -715,12 +740,17 @@ class FusedConv2DOp : public OpKernel {
     // convolution with BiasAdd, but in practice it doesn't work, cuDNN ignores
     // this parameter and always does Relu activation.
     if (std::is_same<Device, GPUDevice>::value) {
-      patterns = {
-          {FCT::kBiasAddWithRelu, {"BiasAdd", "Relu"}},
-          {FCT::kBiasAddWithRelu6, {"BiasAdd", "Relu6"}},
-          {FCT::kBiasAddWithElu, {"BiasAdd", "Elu"}},
-          {FCT::kBiasAddWithLeakyRelu, {"BiasAdd", "LeakyRelu"}},
-      };
+      if (std::is_same<T, int8_t>::value || std::is_same<T, qint8>::value) {
+        patterns = {{FCT::kBiasAdd, {"BiasAdd"}},
+                    {FCT::kBiasAddWithRelu, {"BiasAdd", "Relu"}}};
+      } else {
+        patterns = {
+            {FCT::kBiasAddWithRelu, {"BiasAdd", "Relu"}},
+            {FCT::kBiasAddWithRelu6, {"BiasAdd", "Relu6"}},
+            {FCT::kBiasAddWithElu, {"BiasAdd", "Elu"}},
+            {FCT::kBiasAddWithLeakyRelu, {"BiasAdd", "LeakyRelu"}},
+        };
+      }
     }
 
     OP_REQUIRES_OK(context, InitializeFusedComputation(
@@ -741,9 +771,11 @@ class FusedConv2DOp : public OpKernel {
     OP_REQUIRES_OK(context,
                    ComputeConv2DDimension(params_, input, filter, &dimensions));
 
-    TensorShape out_shape = ShapeFromFormat(
-        params_.data_format, dimensions.batch, dimensions.out_rows,
-        dimensions.out_cols, dimensions.out_depth);
+    TensorShape out_shape;
+    OP_REQUIRES_OK(
+        context, ShapeFromFormatWithStatus(
+                     params_.data_format, dimensions.batch, dimensions.out_rows,
+                     dimensions.out_cols, dimensions.out_depth, &out_shape));
 
     // Output tensor is of the following dimensions:
     // [ in_batch, out_rows, out_cols, out_depth ]
@@ -781,7 +813,8 @@ class FusedConv2DOp : public OpKernel {
   FusedComputationType fused_computation_ = FusedComputationType::kUndefined;
   FusedComputationArgs fused_computation_args_;
 
-  TF_DISALLOW_COPY_AND_ASSIGN(FusedConv2DOp);
+  FusedConv2DOp(const FusedConv2DOp&) = delete;
+  void operator=(const FusedConv2DOp&) = delete;
 };
 
 // Registration of the CPU implementations.
@@ -809,10 +842,12 @@ class FusedConv2DOp : public OpKernel {
   extern template struct PadInput<GPUDevice, T, int, 4>
 
 // Registration of the GPU implementations.
-#define REGISTER_FUSED_GPU_CONV2D(T)                                  \
-  REGISTER_KERNEL_BUILDER(                                            \
-      Name("_FusedConv2D").Device(DEVICE_GPU).TypeConstraint<T>("T"), \
-      FusedConv2DOp<GPUDevice, T>);
+#define REGISTER_FUSED_GPU_CONV2D(T)                    \
+  REGISTER_KERNEL_BUILDER(Name("_FusedConv2D")          \
+                              .Device(DEVICE_GPU)       \
+                              .TypeConstraint<T>("T")   \
+                              .HostMemory("host_args"), \
+                          FusedConv2DOp<GPUDevice, T>);
 
 #endif  // GOOGLE_CUDA
 

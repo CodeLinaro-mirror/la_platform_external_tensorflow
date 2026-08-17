@@ -12,14 +12,17 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
+#include <cstddef>
+#include <cstdint>
+
+#include "absl/log/check.h"
 #define EIGEN_USE_THREADS
 
 #include <algorithm>
 #include <cmath>
-#include <random>
 #include <vector>
 
-#include "third_party/eigen3/unsupported/Eigen/CXX11/Tensor"
+#include "unsupported/Eigen/CXX11/Tensor"  // from @eigen_archive
 #include "tensorflow/core/framework/numeric_op.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/op_requires.h"
@@ -45,9 +48,15 @@ class FractionalMaxPoolOp : public OpKernel {
     OP_REQUIRES(context, pooling_ratio_.size() == 4,
                 errors::InvalidArgument("pooling_ratio field must "
                                         "specify 4 dimensions"));
+    for (std::size_t i = 0; i < pooling_ratio_.size(); ++i) {
+      OP_REQUIRES(context, pooling_ratio_[i] >= 1,
+                  errors::InvalidArgument(
+                      "pooling_ratio cannot be smaller than 1, got: ",
+                      pooling_ratio_[i]));
+    }
 
     OP_REQUIRES(
-        context, pooling_ratio_[0] == 1 || pooling_ratio_[3] == 1,
+        context, pooling_ratio_[0] == 1 && pooling_ratio_[3] == 1,
         errors::Unimplemented("Fractional max pooling is not yet "
                               "supported on the batch nor channel dimension."));
 
@@ -204,7 +213,7 @@ class FractionalMaxPoolOp : public OpKernel {
       Name("FractionalMaxPool").Device(DEVICE_CPU).TypeConstraint<type>("T"), \
       FractionalMaxPoolOp<type>)
 
-REGISTER_FRACTIONALMAXPOOL(int32);
+REGISTER_FRACTIONALMAXPOOL(int32_t);
 REGISTER_FRACTIONALMAXPOOL(int64_t);
 REGISTER_FRACTIONALMAXPOOL(float);
 REGISTER_FRACTIONALMAXPOOL(double);
@@ -233,7 +242,7 @@ class FractionalMaxPoolGradOp : public OpKernel {
         ConstEigenMatrixMap;
     typedef Eigen::Map<Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic>>
         EigenMatrixMap;
-    typedef Eigen::Map<Eigen::Matrix<int64, Eigen::Dynamic, Eigen::Dynamic>>
+    typedef Eigen::Map<Eigen::Matrix<int64_t, Eigen::Dynamic, Eigen::Dynamic>>
         EigenIndexMatrixMap;
 
     const Tensor& tensor_in = context->input(0);
@@ -258,6 +267,27 @@ class FractionalMaxPoolGradOp : public OpKernel {
     OP_REQUIRES(context, tensor_out.NumElements() > 0,
                 errors::InvalidArgument("orig_output must not be empty, got ",
                                         tensor_out.DebugString()));
+    OP_REQUIRES(
+        context,
+        height_seq_tensor.NumElements() * width_seq_tensor.NumElements() <=
+            tensor_in.NumElements(),
+        errors::InvalidArgument(
+            "Pooling region has more elements than the input tensor. "
+            "row_pooling_sequence: ",
+            height_seq_tensor.DebugString(),
+            "col_pooling_sequence: ", width_seq_tensor.DebugString(),
+            "orig_input: ", tensor_in.DebugString()));
+    OP_REQUIRES(context, TensorShapeUtils::IsVector(height_seq_tensor.shape()),
+                errors::InvalidArgument(
+                    "row_pooling_sequence must be a vector, received shape ",
+                    height_seq_tensor.shape().DebugString()));
+
+    OP_REQUIRES(context, TensorShapeUtils::IsVector(width_seq_tensor.shape()),
+                errors::InvalidArgument(
+                    "col_pooling_sequence must be a vector, received shape ",
+                    width_seq_tensor.shape().DebugString()));
+
+    //
     std::vector<int64_t> input_size(tensor_in_and_out_dims);
     std::vector<int64_t> output_size(tensor_in_and_out_dims);
     for (int i = 0; i < tensor_in_and_out_dims; ++i) {
@@ -392,7 +422,7 @@ class FractionalMaxPoolGradOp : public OpKernel {
                               .TypeConstraint<type>("T"), \
                           FractionalMaxPoolGradOp<type>)
 
-REGISTER_FRACTIONALMAXPOOLGRAD(int32);
+REGISTER_FRACTIONALMAXPOOLGRAD(int32_t);
 REGISTER_FRACTIONALMAXPOOLGRAD(int64_t);
 REGISTER_FRACTIONALMAXPOOLGRAD(float);
 REGISTER_FRACTIONALMAXPOOLGRAD(double);

@@ -72,11 +72,11 @@ void RunFunction(const FunctionDef& func,
                  std::vector<Tensor>* results) {
   using test::function::NDef;
   std::vector<NodeDef> nodes;
-  std::vector<string> inputs;
+  std::vector<std::string> inputs;
   std::vector<std::pair<std::string, Tensor>> feeds;
   for (int i = 0; i < input_tensors.size(); i++) {
     const Tensor& tensor = input_tensors[i];
-    string input_name = absl::StrCat("input_", i);
+    std::string input_name = absl::StrCat("input_", i);
     nodes.push_back(
         NDef(input_name, "Placeholder", {}, {{"dtype", tensor.dtype()}}));
     inputs.push_back(input_name);
@@ -93,7 +93,7 @@ void RunFunction(const FunctionDef& func,
     session.reset(new_session);
   }
   TF_ASSERT_OK(session->Create(graph_def));
-  std::vector<string> outputs;
+  std::vector<std::string> outputs;
   const int num_outputs = func.ret_size();
   for (int i = 0; i < num_outputs; i++) {
     outputs.push_back(absl::StrCat("f:", i));
@@ -108,18 +108,18 @@ void RunSplitFunctions(const FunctionDef& first, const FunctionDef& second,
                        int num_captured_inputs, std::vector<Tensor>* results) {
   using test::function::NDef;
   std::vector<NodeDef> nodes;
-  std::vector<string> first_inputs;
+  std::vector<std::string> first_inputs;
   std::vector<std::pair<std::string, Tensor>> feeds;
   for (int i = 0; i < input_tensors.size(); i++) {
     const Tensor& tensor = input_tensors[i];
-    string input_name = absl::StrCat("input_", i);
+    std::string input_name = absl::StrCat("input_", i);
     nodes.push_back(
         NDef(input_name, "Placeholder", {}, {{"dtype", tensor.dtype()}}));
     first_inputs.push_back(input_name);
     feeds.push_back({input_name, tensor});
   }
   nodes.push_back(NDef("first", first.signature().name(), first_inputs, {}));
-  std::vector<string> second_inputs;
+  std::vector<std::string> second_inputs;
   const int num_outputs_of_first = first.ret_size();
   for (int i = 0; i < num_outputs_of_first; i++) {
     second_inputs.push_back(absl::StrCat("first:", i));
@@ -139,7 +139,7 @@ void RunSplitFunctions(const FunctionDef& first, const FunctionDef& second,
     session.reset(new_session);
   }
   TF_ASSERT_OK(session->Create(graph_def));
-  std::vector<string> second_outputs;
+  std::vector<std::string> second_outputs;
   const int num_outputs_of_second = second.ret_size();
   for (int i = 0; i < num_outputs_of_second; i++) {
     second_outputs.push_back(absl::StrCat("second:", i));
@@ -168,8 +168,8 @@ void CheckSplitFunctions(const FunctionDef& orig, const FunctionDef& first,
   }
 }
 
-std::vector<string> GetNodeNames(const FunctionDef& function) {
-  std::vector<string> node_names;
+std::vector<std::string> GetNodeNames(const FunctionDef& function) {
+  std::vector<std::string> node_names;
   for (const NodeDef& node : function.node_def()) {
     node_names.push_back(node.name());
   }
@@ -203,7 +203,7 @@ TEST(SplitUtilsTest, Basic) {
 
   SplitResults results =
       SplitFunction(orig, {"i1"}, /*num_captured_inputs=*/0, function_library)
-          .ValueOrDie();
+          .value();
   FunctionDef first = results.first_function;
   FunctionDef second = results.second_function;
 
@@ -245,7 +245,7 @@ TEST(SplitUtilsTest, MultiOutput) {
 
   SplitResults results =
       SplitFunction(orig, {"t1"}, /*num_captured_inputs=*/0, function_library)
-          .ValueOrDie();
+          .value();
   FunctionDef first = results.first_function;
   FunctionDef second = results.second_function;
 
@@ -276,7 +276,7 @@ TEST(SplitUtilsTest, MultipleNodesHaveSameInput) {
 
   SplitResults results =
       SplitFunction(orig, {"i1"}, /*num_captured_inputs=*/0, function_library)
-          .ValueOrDie();
+          .value();
   FunctionDef first = results.first_function;
   FunctionDef second = results.second_function;
 
@@ -310,8 +310,7 @@ TEST(SplitUtilsTest, CapturedInputs) {
   for (int num_captured = 0; num_captured <= 4; num_captured++) {
     VLOG(1) << "Number of captured inputs: " << num_captured;
     SplitResults results =
-        SplitFunction(orig, {"add"}, num_captured, function_library)
-            .ValueOrDie();
+        SplitFunction(orig, {"add"}, num_captured, function_library).value();
     FunctionDef first = results.first_function;
     FunctionDef second = results.second_function;
 
@@ -349,7 +348,7 @@ TEST(SplitUtilsTest, ControlOutputs) {
   SplitResults results =
       SplitFunction(orig, {"n1", "n2", "i1"}, /*num_captured_inputs=*/0,
                     function_library)
-          .ValueOrDie();
+          .value();
   FunctionDef first = results.first_function;
   FunctionDef second = results.second_function;
 
@@ -382,7 +381,7 @@ TEST(SplitUtilsTest, Empty) {
 
   SplitResults results =
       SplitFunction(orig, {}, /*num_captured_inputs=*/1, function_library)
-          .ValueOrDie();
+          .value();
   FunctionDef first = results.first_function;
   FunctionDef second = results.second_function;
 
@@ -411,7 +410,7 @@ TEST(SplitUtilsTest, UniqueArgNames) {
 
   SplitResults results =
       SplitFunction(orig, {"add"}, /*num_captured_inputs=*/0, function_library)
-          .ValueOrDie();
+          .value();
   FunctionDef first = results.first_function;
   FunctionDef second = results.second_function;
 
@@ -442,7 +441,7 @@ TEST(SplitUtilsTest, UnimplementedErrors) {
       {{"o1", "i1:output"}});
   ASSERT_THAT(SplitFunction(orig, {"split"}, /*num_captured_inputs=*/0,
                             function_library),
-              testing::StatusIs(
+              absl_testing::StatusIs(
                   error::UNIMPLEMENTED,
                   ::testing::HasSubstr("Splitting a function where an edge is "
                                        "a list of tensors is unsupported.")));
@@ -461,7 +460,7 @@ TEST(SplitUtilsTest, UnimplementedErrors) {
       {{"o1", "i2:output"}});
   ASSERT_THAT(
       SplitFunction(orig, {"i1"}, /*num_captured_inputs=*/0, function_library),
-      testing::StatusIs(
+      absl_testing::StatusIs(
           error::UNIMPLEMENTED,
           ::testing::HasSubstr(
               "edge between functions has an AttrValue placeholder dtype")));
@@ -487,7 +486,7 @@ TEST(SplitUtilsTest, EdgeFromSecondToFirstError) {
 
   ASSERT_THAT(
       SplitFunction(orig, {"i2"}, /*num_captured_inputs=*/0, function_library),
-      testing::StatusIs(
+      absl_testing::StatusIs(
           error::INTERNAL,
           ::testing::HasSubstr("Node i2 is in first function but has input "
                                "i1:output which is not in first function")));

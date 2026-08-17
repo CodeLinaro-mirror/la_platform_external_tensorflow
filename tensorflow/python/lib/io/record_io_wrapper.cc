@@ -13,11 +13,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 
-#include "absl/memory/memory.h"
-#include "pybind11/pybind11.h"
+#include "absl/status/status.h"
+#include "absl/strings/str_cat.h"
+#include "absl/strings/string_view.h"
+#include "pybind11/pybind11.h"  // from @pybind11
 #include "tensorflow/core/lib/core/errors.h"
 #include "tensorflow/core/lib/core/stringpiece.h"
 #include "tensorflow/core/lib/io/record_reader.h"
@@ -38,21 +42,21 @@ class PyRecordReader {
  public:
   // NOTE(sethtroisi): At this time PyRecordReader doesn't benefit from taking
   // RecordReaderOptions, if this changes the API can be updated at that time.
-  static tensorflow::Status New(const std::string& filename,
-                                const std::string& compression_type,
-                                PyRecordReader** out) {
+  static absl::Status New(const std::string& filename,
+                          const std::string& compression_type,
+                          PyRecordReader** out) {
     auto tmp = new PyRecordReader(filename, compression_type);
     TF_RETURN_IF_ERROR(tmp->Reopen());
     *out = tmp;
-    return ::tensorflow::OkStatus();
+    return absl::OkStatus();
   }
 
   PyRecordReader() = delete;
   ~PyRecordReader() { Close(); }
 
-  tensorflow::Status ReadNextRecord(tensorflow::tstring* out) {
+  absl::Status ReadNextRecord(tensorflow::tstring* out) {
     if (IsClosed()) {
-      return tensorflow::errors::FailedPrecondition("Reader is closed.");
+      return absl::FailedPreconditionError("Reader is closed.");
     }
     return reader_->ReadRecord(&offset_, out);
   }
@@ -72,19 +76,19 @@ class PyRecordReader {
   // that otherwise wouldn't be available via the existing file handle. This
   // allows the file to be polled continuously using the same iterator, even as
   // it grows, which supports use cases such as TensorBoard.
-  tensorflow::Status Reopen() {
+  absl::Status Reopen() {
     if (!IsClosed()) {
-      return tensorflow::errors::FailedPrecondition("Reader is not closed.");
+      return absl::FailedPreconditionError("Reader is not closed.");
     }
     TF_RETURN_IF_ERROR(
         tensorflow::Env::Default()->NewRandomAccessFile(filename_, &file_));
     reader_ =
-        absl::make_unique<tensorflow::io::RecordReader>(file_.get(), options_);
-    return ::tensorflow::OkStatus();
+        std::make_unique<tensorflow::io::RecordReader>(file_.get(), options_);
+    return absl::OkStatus();
   }
 
  private:
-  static constexpr tensorflow::uint64 kReaderBufferSize = 16 * 1024 * 1024;
+  static constexpr uint64_t kReaderBufferSize = 16 * 1024 * 1024;
 
   PyRecordReader(const std::string& filename,
                  const std::string& compression_type)
@@ -105,17 +109,18 @@ class PyRecordReader {
 
   const std::string filename_;
   const tensorflow::io::RecordReaderOptions options_;
-  tensorflow::uint64 offset_;
+  uint64_t offset_;
   std::unique_ptr<tensorflow::RandomAccessFile> file_;
   std::unique_ptr<tensorflow::io::RecordReader> reader_;
 
-  TF_DISALLOW_COPY_AND_ASSIGN(PyRecordReader);
+  PyRecordReader(const PyRecordReader&) = delete;
+  void operator=(const PyRecordReader&) = delete;
 };
 
 class PyRecordRandomReader {
  public:
-  static tensorflow::Status New(const std::string& filename,
-                                PyRecordRandomReader** out) {
+  static absl::Status New(const std::string& filename,
+                          PyRecordRandomReader** out) {
     std::unique_ptr<tensorflow::RandomAccessFile> file;
     TF_RETURN_IF_ERROR(
         tensorflow::Env::Default()->NewRandomAccessFile(filename, &file));
@@ -123,19 +128,17 @@ class PyRecordRandomReader {
         tensorflow::io::RecordReaderOptions::CreateRecordReaderOptions("");
     options.buffer_size = kReaderBufferSize;
     auto reader =
-        absl::make_unique<tensorflow::io::RecordReader>(file.get(), options);
+        std::make_unique<tensorflow::io::RecordReader>(file.get(), options);
     *out = new PyRecordRandomReader(std::move(file), std::move(reader));
-    return ::tensorflow::OkStatus();
+    return absl::OkStatus();
   }
 
   PyRecordRandomReader() = delete;
   ~PyRecordRandomReader() { Close(); }
 
-  tensorflow::Status ReadRecord(tensorflow::uint64* offset,
-                                tensorflow::tstring* out) {
+  absl::Status ReadRecord(uint64_t* offset, tensorflow::tstring* out) {
     if (IsClosed()) {
-      return tensorflow::errors::FailedPrecondition(
-          "Random TFRecord Reader is closed.");
+      return absl::FailedPreconditionError("Random TFRecord Reader is closed.");
     }
     return reader_->ReadRecord(offset, out);
   }
@@ -148,7 +151,7 @@ class PyRecordRandomReader {
   }
 
  private:
-  static constexpr tensorflow::uint64 kReaderBufferSize = 16 * 1024 * 1024;
+  static constexpr uint64_t kReaderBufferSize = 16 * 1024 * 1024;
 
   PyRecordRandomReader(std::unique_ptr<tensorflow::RandomAccessFile> file,
                        std::unique_ptr<tensorflow::io::RecordReader> reader)
@@ -157,37 +160,37 @@ class PyRecordRandomReader {
   std::unique_ptr<tensorflow::RandomAccessFile> file_;
   std::unique_ptr<tensorflow::io::RecordReader> reader_;
 
-  TF_DISALLOW_COPY_AND_ASSIGN(PyRecordRandomReader);
+  PyRecordRandomReader(const PyRecordRandomReader&) = delete;
+  void operator=(const PyRecordRandomReader&) = delete;
 };
 
 class PyRecordWriter {
  public:
-  static tensorflow::Status New(
-      const std::string& filename,
-      const tensorflow::io::RecordWriterOptions& options,
-      PyRecordWriter** out) {
+  static absl::Status New(const std::string& filename,
+                          const tensorflow::io::RecordWriterOptions& options,
+                          PyRecordWriter** out) {
     std::unique_ptr<tensorflow::WritableFile> file;
     TF_RETURN_IF_ERROR(
         tensorflow::Env::Default()->NewWritableFile(filename, &file));
     auto writer =
-        absl::make_unique<tensorflow::io::RecordWriter>(file.get(), options);
+        std::make_unique<tensorflow::io::RecordWriter>(file.get(), options);
     *out = new PyRecordWriter(std::move(file), std::move(writer));
-    return ::tensorflow::OkStatus();
+    return absl::OkStatus();
   }
 
   PyRecordWriter() = delete;
-  ~PyRecordWriter() { Close(); }
+  ~PyRecordWriter() { (void)Close(); }
 
-  tensorflow::Status WriteRecord(tensorflow::StringPiece record) {
+  absl::Status WriteRecord(absl::string_view record) {
     if (IsClosed()) {
-      return tensorflow::errors::FailedPrecondition("Writer is closed.");
+      return absl::FailedPreconditionError("Writer is closed.");
     }
     return writer_->WriteRecord(record);
   }
 
-  tensorflow::Status Flush() {
+  absl::Status Flush() {
     if (IsClosed()) {
-      return tensorflow::errors::FailedPrecondition("Writer is closed.");
+      return absl::FailedPreconditionError("Writer is closed.");
     }
 
     auto status = writer_->Flush();
@@ -201,7 +204,7 @@ class PyRecordWriter {
 
   bool IsClosed() const { return file_ == nullptr && writer_ == nullptr; }
 
-  tensorflow::Status Close() {
+  absl::Status Close() {
     if (writer_ != nullptr) {
       auto status = writer_->Close();
       writer_ = nullptr;
@@ -212,7 +215,7 @@ class PyRecordWriter {
       file_ = nullptr;
       if (!status.ok()) return status;
     }
-    return ::tensorflow::OkStatus();
+    return absl::OkStatus();
   }
 
  private:
@@ -223,20 +226,21 @@ class PyRecordWriter {
   std::unique_ptr<tensorflow::WritableFile> file_;
   std::unique_ptr<tensorflow::io::RecordWriter> writer_;
 
-  TF_DISALLOW_COPY_AND_ASSIGN(PyRecordWriter);
+  PyRecordWriter(const PyRecordWriter&) = delete;
+  void operator=(const PyRecordWriter&) = delete;
 };
 
 PYBIND11_MODULE(_pywrap_record_io, m) {
   py::class_<PyRecordReader>(m, "RecordIterator")
       .def(py::init(
           [](const std::string& filename, const std::string& compression_type) {
-            tensorflow::Status status;
+            absl::Status status;
             PyRecordReader* self = nullptr;
             {
               py::gil_scoped_release release;
               status = PyRecordReader::New(filename, compression_type, &self);
             }
-            MaybeRaiseRegisteredFromStatus(status);
+            tsl::MaybeRaiseRegisteredFromStatus(status);
             return self;
           }))
       .def("__iter__", [](const py::object& self) { return self; })
@@ -247,55 +251,55 @@ PYBIND11_MODULE(_pywrap_record_io, m) {
              }
 
              tensorflow::tstring record;
-             tensorflow::Status status;
+             absl::Status status;
              {
                py::gil_scoped_release release;
                status = self->ReadNextRecord(&record);
              }
-             if (tensorflow::errors::IsOutOfRange(status)) {
+             if (absl::IsOutOfRange(status)) {
                // Don't close because the file being read could be updated
                // in-between
                // __next__ calls.
                throw py::stop_iteration();
              }
-             MaybeRaiseRegisteredFromStatus(status);
+             tsl::MaybeRaiseRegisteredFromStatus(status);
              return py::bytes(record);
            })
       .def("close", [](PyRecordReader* self) { self->Close(); })
       .def("reopen", [](PyRecordReader* self) {
-        tensorflow::Status status;
+        absl::Status status;
         {
           py::gil_scoped_release release;
           status = self->Reopen();
         }
-        MaybeRaiseRegisteredFromStatus(status);
+        tsl::MaybeRaiseRegisteredFromStatus(status);
       });
 
   py::class_<PyRecordRandomReader>(m, "RandomRecordReader")
       .def(py::init([](const std::string& filename) {
-        tensorflow::Status status;
+        absl::Status status;
         PyRecordRandomReader* self = nullptr;
         {
           py::gil_scoped_release release;
           status = PyRecordRandomReader::New(filename, &self);
         }
-        MaybeRaiseRegisteredFromStatus(status);
+        tsl::MaybeRaiseRegisteredFromStatus(status);
         return self;
       }))
       .def("read",
-           [](PyRecordRandomReader* self, tensorflow::uint64 offset) {
-             tensorflow::uint64 temp_offset = offset;
+           [](PyRecordRandomReader* self, uint64_t offset) {
+             uint64_t temp_offset = offset;
              tensorflow::tstring record;
-             tensorflow::Status status;
+             absl::Status status;
              {
                py::gil_scoped_release release;
                status = self->ReadRecord(&temp_offset, &record);
              }
-             if (tensorflow::errors::IsOutOfRange(status)) {
-               throw py::index_error(tensorflow::strings::StrCat(
-                   "Out of range at reading offset ", offset));
+             if (absl::IsOutOfRange(status)) {
+               throw py::index_error(
+                   absl::StrCat("Out of range at reading offset ", offset));
              }
-             MaybeRaiseRegisteredFromStatus(status);
+             tsl::MaybeRaiseRegisteredFromStatus(status);
              return py::make_tuple(py::bytes(record), temp_offset);
            })
       .def("close", [](PyRecordRandomReader* self) { self->Close(); });
@@ -328,36 +332,36 @@ PYBIND11_MODULE(_pywrap_record_io, m) {
       .def(py::init(
           [](const std::string& filename, const RecordWriterOptions& options) {
             PyRecordWriter* self = nullptr;
-            tensorflow::Status status;
+            absl::Status status;
             {
               py::gil_scoped_release release;
               status = PyRecordWriter::New(filename, options, &self);
             }
-            MaybeRaiseRegisteredFromStatus(status);
+            tsl::MaybeRaiseRegisteredFromStatus(status);
             return self;
           }))
       .def("__enter__", [](const py::object& self) { return self; })
       .def("__exit__",
            [](PyRecordWriter* self, py::args) {
-             MaybeRaiseRegisteredFromStatus(self->Close());
+             tsl::MaybeRaiseRegisteredFromStatus(self->Close());
            })
       .def(
           "write",
-          [](PyRecordWriter* self, tensorflow::StringPiece record) {
-            tensorflow::Status status;
+          [](PyRecordWriter* self, absl::string_view record) {
+            absl::Status status;
             {
               py::gil_scoped_release release;
               status = self->WriteRecord(record);
             }
-            MaybeRaiseRegisteredFromStatus(status);
+            tsl::MaybeRaiseRegisteredFromStatus(status);
           },
           py::arg("record"))
       .def("flush",
            [](PyRecordWriter* self) {
-             MaybeRaiseRegisteredFromStatus(self->Flush());
+             tsl::MaybeRaiseRegisteredFromStatus(self->Flush());
            })
       .def("close", [](PyRecordWriter* self) {
-        MaybeRaiseRegisteredFromStatus(self->Close());
+        tsl::MaybeRaiseRegisteredFromStatus(self->Close());
       });
 }
 

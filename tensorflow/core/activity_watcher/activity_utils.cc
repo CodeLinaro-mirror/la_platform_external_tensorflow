@@ -16,14 +16,21 @@ limitations under the License.
 #include "tensorflow/core/activity_watcher/activity_utils.h"
 
 #include <memory>
+#include <string>
 #include <utility>
+
+#include "absl/strings/str_cat.h"
+#include "absl/strings/str_join.h"
+#include "xla/tsl/platform/types.h"
+#include "tensorflow/core/activity_watcher/activity.h"
+#include "tensorflow/core/framework/op_kernel.h"
 
 namespace tensorflow {
 namespace activity_watcher {
 
 std::unique_ptr<Activity> ActivityFromContext(
-    OpKernelContext* context, tensorflow::string name,
-    ActivityCategory category, Activity::Attributes additional_attributes) {
+    OpKernelContext* context, std::string name, ActivityCategory category,
+    Activity::Attributes additional_attributes) {
   Activity::Attributes attributes(std::move(additional_attributes));
   if (context) {
     attributes.merge(Activity::Attributes({
@@ -32,6 +39,17 @@ std::unique_ptr<Activity> ActivityFromContext(
         {"device", context->device()->name()},
         {"op", context->op_kernel().def().op()},
         {"iter_num", absl::StrCat(context->frame_iter().iter_id)},
+        {"inputs", absl::StrJoin(context->op_kernel().def().input(), "; ")},
+        {"original_node_names ", absl::StrJoin(context->op_kernel()
+                                                   .def()
+                                                   .experimental_debug_info()
+                                                   .original_node_names(),
+                                               "; ")},
+        {"original_func_names", absl::StrJoin(context->op_kernel()
+                                                  .def()
+                                                  .experimental_debug_info()
+                                                  .original_func_names(),
+                                              "; ")},
     }));
   }
 

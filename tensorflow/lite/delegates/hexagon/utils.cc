@@ -17,8 +17,8 @@ limitations under the License.
 #include <vector>
 
 #include "tensorflow/lite/builtin_ops.h"
-#include "tensorflow/lite/c/builtin_op_data.h"
-#include "tensorflow/lite/c/common.h"
+#include "tensorflow/lite/core/c/builtin_op_data.h"
+#include "tensorflow/lite/core/c/common.h"
 #include "tensorflow/lite/kernels/kernel_util.h"
 
 namespace tflite {
@@ -204,6 +204,22 @@ bool IsNodeSupportedByHexagon(const TfLiteRegistration* registration,
                                    {kTfLiteUInt8, kTfLiteInt8},
                                    {kTfLiteInt32, kTfLiteNoType}})) {
         return false;
+      }
+
+      const auto& filter_tensor = context->tensors[node->inputs->data[1]];
+      if (filter_tensor.quantization.type == kTfLiteBlockwiseQuantization) {
+        // Hexagon does not support blockwise quantization for MatMul.
+        return false;
+      }
+      if (filter_tensor.quantization.type == kTfLiteAffineQuantization) {
+        const auto* affine_quantization =
+            reinterpret_cast<TfLiteAffineQuantization*>(
+                filter_tensor.quantization.params);
+        if (affine_quantization && affine_quantization->scale &&
+            affine_quantization->scale->size > 1) {
+          // Hexagon does not support per-channel quantization for MatMul.
+          return false;
+        }
       }
 
       bool bias_const_or_no_bias = true;

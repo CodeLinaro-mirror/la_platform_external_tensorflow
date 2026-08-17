@@ -13,13 +13,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <memory>
+
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "mlir/Pass/Pass.h"  // from @llvm-project
 #include "mlir/Pass/PassRegistry.h"  // from @llvm-project
 #include "tensorflow/compiler/mlir/tensorflow/ir/tf_device.h"
-#include "tensorflow/compiler/mlir/tensorflow/transforms/tf_device_passes_detail.h"
 #include "tensorflow/compiler/mlir/tensorflow/utils/device_util.h"
 #include "tensorflow/compiler/mlir/tensorflow/utils/tpu_rewrite_device_util.h"
 
@@ -30,23 +31,26 @@ namespace {
 
 constexpr char kDeviceAttr[] = "device";
 
+#define GEN_PASS_DEF_DEVICEATTRIBUTETOLAUNCHPASS
+#include "tensorflow/compiler/mlir/tensorflow/transforms/tf_device_passes.h.inc"
+
 struct DeviceAttributeToLaunch
-    : public DeviceAttributeToLaunchPassBase<DeviceAttributeToLaunch> {
+    : public impl::DeviceAttributeToLaunchPassBase<DeviceAttributeToLaunch> {
   void runOnOperation() override;
 };
 
 void WrapOpInLaunch(Operation* op, llvm::StringRef device) {
   OpBuilder builder(op);
 
-  auto launch_op = builder.create<tf_device::LaunchOp>(
-      op->getLoc(), builder.getStringAttr(device),
+  auto launch_op = tf_device::LaunchOp::create(
+      builder, op->getLoc(), builder.getStringAttr(device),
       /*result_types=*/op->getResultTypes());
   op->replaceAllUsesWith(launch_op);
 
-  launch_op.body().push_back(new Block);
+  launch_op.getBody().push_back(new Block);
   builder.setInsertionPointToEnd(&launch_op.GetBody());
   auto* return_op =
-      builder.create<tf_device::ReturnOp>(op->getLoc(), op->getResults())
+      tf_device::ReturnOp::create(builder, op->getLoc(), op->getResults())
           .getOperation();
   MLIRContext* context = launch_op.getContext();
   op->removeAttr(StringAttr::get(context, kDeviceAttr));

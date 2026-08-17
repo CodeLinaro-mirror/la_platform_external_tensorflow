@@ -21,15 +21,15 @@ limitations under the License.
 
 namespace tensorflow {
 
-StatusOr<std::optional<xla::FrontendAttributes>>
+absl::StatusOr<std::optional<xla::FrontendAttributes>>
 GetFrontendAttributesFromAttrSlice(const AttrSlice& attrs) {
   const AttrValue* attr = attrs.Find(kXlaFrontendAttributesAttrName);
   if (attr == nullptr) {
-    return StatusOr<std::optional<xla::FrontendAttributes>>(std::nullopt);
+    return absl::StatusOr<std::optional<xla::FrontendAttributes>>(std::nullopt);
   }
   xla::FrontendAttributes attributes;
   if (!attributes.ParseFromString(attr->s())) {
-    return errors::InvalidArgument(
+    return absl::InvalidArgumentError(
         "Experimental _XlaFrontendAttributes attribute was not a valid encoded "
         "xla::FrontendAttributes proto.");
   }

@@ -16,8 +16,10 @@ limitations under the License.
 #include <limits>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
+#include "xla/tsl/platform/errors.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/register_types.h"
 #include "tensorflow/core/framework/tensor.h"
@@ -38,12 +40,15 @@ class RaggedRangeOp : public OpKernel {
     const Tensor& deltas_in = context->input(2);
 
     // Check input tensor shapes.
-    OP_REQUIRES(context, starts_in.shape().dims() <= 1,
-                InvalidArgument("starts must be a scalar or vector"));
-    OP_REQUIRES(context, limits_in.shape().dims() <= 1,
-                InvalidArgument("limits must be a scalar or vector"));
-    OP_REQUIRES(context, deltas_in.shape().dims() <= 1,
-                InvalidArgument("deltas must be a scalar or vector"));
+    OP_REQUIRES(
+        context, starts_in.shape().dims() <= 1,
+        absl::InvalidArgumentError("starts must be a scalar or vector"));
+    OP_REQUIRES(
+        context, limits_in.shape().dims() <= 1,
+        absl::InvalidArgumentError("limits must be a scalar or vector"));
+    OP_REQUIRES(
+        context, deltas_in.shape().dims() <= 1,
+        absl::InvalidArgumentError("deltas must be a scalar or vector"));
 
     // Determine which tensors we need to broadcast.
     bool broadcast_starts = starts_in.shape().dims() == 0;
@@ -57,9 +62,10 @@ class RaggedRangeOp : public OpKernel {
     if (!broadcast_limits) in_sizes.push_back(limits_in.shape().dim_size(0));
     if (!broadcast_deltas) in_sizes.push_back(deltas_in.shape().dim_size(0));
     for (int i = 1; i < in_sizes.size(); ++i) {
-      OP_REQUIRES(context, in_sizes[i] == in_sizes[i - 1],
-                  InvalidArgument("starts, limits, and deltas must have the "
-                                  "same shape"));
+      OP_REQUIRES(
+          context, in_sizes[i] == in_sizes[i - 1],
+          absl::InvalidArgumentError("starts, limits, and deltas must have the "
+                                     "same shape"));
     }
     SPLITS_TYPE nrows = in_sizes.empty() ? 1 : in_sizes[0];
 
@@ -78,25 +84,47 @@ class RaggedRangeOp : public OpKernel {
       T start = broadcast_starts ? starts(0) : starts(row);
       T limit = broadcast_limits ? limits(0) : limits(row);
       T delta = broadcast_deltas ? deltas(0) : deltas(row);
-      OP_REQUIRES(context, delta != 0, InvalidArgument("Requires delta != 0"));
-      int64_t size;  // The number of elements in the specified range.
+      OP_REQUIRES(context, delta != 0,
+                  absl::InvalidArgumentError("Requires delta != 0"));
+      SPLITS_TYPE size;  // The number of elements in the specified range.
       if (((delta > 0) && (limit < start)) ||
           ((delta < 0) && (limit > start))) {
         size = 0;
-      } else if (std::is_integral<T>::value) {
+      } else if constexpr (std::is_integral<T>::value) {
         // The following is copied from tensorflow::RangeOp::Compute().
-        size = Eigen::divup(Eigen::numext::abs(limit - start),
-                            Eigen::numext::abs(delta));
+        uint64_t range;
+        if ((limit > 0 && start < 0) || (limit < 0 && start > 0)) {
+          range = static_cast<uint64_t>(Eigen::numext::abs(limit)) +
+                  static_cast<uint64_t>(Eigen::numext::abs(start));
+        } else {
+          range = static_cast<uint64_t>(Eigen::numext::abs(limit - start));
+        }
+
+        uint64_t size_unsigned = Eigen::divup(
+            range, static_cast<uint64_t>(Eigen::numext::abs(delta)));
+        OP_REQUIRES(context,
+                    size_unsigned <= std::numeric_limits<SPLITS_TYPE>::max(),
+                    InvalidArgument("Requires ((limit - start) / delta) <= ",
+                                    std::numeric_limits<SPLITS_TYPE>::max()));
+        size = static_cast<SPLITS_TYPE>(size_unsigned);
       } else {
         // The following is copied from tensorflow::RangeOp::Compute().
         auto size_auto =
             Eigen::numext::ceil(Eigen::numext::abs((limit - start) / delta));
         OP_REQUIRES(
-            context, size_auto <= std::numeric_limits<int64_t>::max(),
+            context, size_auto <= std::numeric_limits<SPLITS_TYPE>::max(),
             errors::InvalidArgument("Requires ((limit - start) / delta) <= ",
-                                    std::numeric_limits<int64_t>::max()));
-        size = static_cast<int64_t>(size_auto);
+                                    std::numeric_limits<SPLITS_TYPE>::max()));
+        size = static_cast<SPLITS_TYPE>(size_auto);
       }
+      OP_REQUIRES(context, size >= 0,
+                  absl::InvalidArgumentError("Requires size >= 0"));
+      OP_REQUIRES(context,
+                  size <= std::numeric_limits<SPLITS_TYPE>::max() -
+                              rt_nested_splits(row),
+                  absl::InvalidArgumentError(
+                      "The total range size overflowed. Consider using "
+                      "int64 instead of int32 for row_splits_dtype."));
       rt_nested_splits(row + 1) = rt_nested_splits(row) + size;
     }
     SPLITS_TYPE nvals = rt_nested_splits(nrows);
@@ -113,7 +141,9 @@ class RaggedRangeOp : public OpKernel {
       T delta = broadcast_deltas ? deltas(0) : deltas(row);
       for (SPLITS_TYPE i = 0; i < row_size; ++i) {
         rt_dense_values(value_index++) = T(value);
-        value += delta;
+        if (i < row_size - 1) {
+          value += delta;
+        }
       }
     }
   }

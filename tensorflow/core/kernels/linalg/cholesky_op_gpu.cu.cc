@@ -17,7 +17,7 @@ limitations under the License.
 
 #define EIGEN_USE_GPU
 
-#include "third_party/eigen3/unsupported/Eigen/CXX11/Tensor"
+#include "unsupported/Eigen/CXX11/Tensor"  // from @eigen_archive
 #include "tensorflow/core/framework/kernel_def_builder.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/register_types.h"
@@ -105,15 +105,15 @@ class CholeskyOpGpu : public AsyncOpKernel {
 #endif
 #endif
     // Validate inputs.
-    OP_REQUIRES_ASYNC(
-        context, ndims >= 2,
-        errors::InvalidArgument("Input must have rank >= 2, got ", ndims),
-        done);
-    OP_REQUIRES_ASYNC(
-        context, input.dim_size(ndims - 2) == n,
-        errors::InvalidArgument("Input matrices must be squares, got",
-                                input.dim_size(ndims - 2), " != ", n),
-        done);
+    OP_REQUIRES_ASYNC(context, ndims >= 2,
+                      absl::InvalidArgumentError(absl::StrCat(
+                          "Input must have rank >= 2, got ", ndims)),
+                      done);
+    OP_REQUIRES_ASYNC(context, input.dim_size(ndims - 2) == n,
+                      absl::InvalidArgumentError(
+                          absl::StrCat("Input matrices must be squares, got",
+                                       input.dim_size(ndims - 2), " != ", n)),
+                      done);
 
     if (input.NumElements() == 0) {
       // If X is an empty matrix (0 rows, 0 col), X * X' == X.
@@ -146,7 +146,6 @@ class CholeskyOpGpu : public AsyncOpKernel {
     const int64_t batch_size = input_reshaped.dimension(0);
     std::vector<DeviceLapackInfo> dev_info;
 
-#if CUDA_VERSION >= 9020
     // Decide whether to use the batched API.
     // TODO(rmlarsen): The value 128 was found to be optimal for the equivalent
     // split in matrix_solve_op. Tune this heuristic.
@@ -156,7 +155,7 @@ class CholeskyOpGpu : public AsyncOpKernel {
     if (use_batched_solver) {
       // For small matrices or large batch sizes, we use the batched interface
       // from cuSolver.
-      auto output_reshaped_ptrs = solver->GetScratchSpace<uint8>(
+      auto output_reshaped_ptrs = solver->GetScratchSpace<uint8_t>(
           sizeof(Scalar*) * batch_size, "input_copt_ptrs",
           /* on_host */ true);
       const Scalar** output_reshaped_ptrs_base =
@@ -182,8 +181,6 @@ class CholeskyOpGpu : public AsyncOpKernel {
                 n /* num_lower_diags */, 0 /* num_upper_diags */,
                 input_reshaped, output_reshaped);
     } else {
-#endif
-
       dev_info.push_back(solver->GetDeviceLapackInfo(batch_size, "potrf"));
       for (int batch = 0; batch < batch_size; ++batch) {
         OP_REQUIRES_OK_ASYNC(
@@ -192,16 +189,13 @@ class CholeskyOpGpu : public AsyncOpKernel {
                           &dev_info.back()(batch)),
             done);
       }
-
-#if CUDA_VERSION >= 9020
     }
-#endif
 
     // Register callback to check info after kernels finish.
     auto info_checker = [context, done, n](
-                            const Status& status,
+                            const absl::Status& status,
                             const std::vector<HostLapackInfo>& host_infos) {
-      if (!status.ok() && errors::IsInvalidArgument(status) &&
+      if (!status.ok() && absl::IsInvalidArgument(status) &&
           !host_infos.empty()) {
         Tensor* output = context->mutable_output(0);
         auto output_reshaped = output->template flat_inner_dims<Scalar, 3>();

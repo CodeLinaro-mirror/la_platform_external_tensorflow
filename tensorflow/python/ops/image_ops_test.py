@@ -43,6 +43,7 @@ from tensorflow.python.framework import tensor_shape
 from tensorflow.python.framework import tensor_spec
 from tensorflow.python.framework import test_util
 from tensorflow.python.ops import array_ops
+from tensorflow.python.ops import array_ops_stack
 from tensorflow.python.ops import control_flow_ops
 from tensorflow.python.ops import gen_image_ops
 from tensorflow.python.ops import image_ops
@@ -72,11 +73,11 @@ class RGBToHSVTest(test_util.TensorFlowTestCase):
         batch0 = constant_op.constant(inp)
         batch1 = image_ops.rgb_to_hsv(batch0)
         batch2 = image_ops.hsv_to_rgb(batch1)
-        split0 = array_ops.unstack(batch0)
+        split0 = array_ops_stack.unstack(batch0)
         split1 = list(map(image_ops.rgb_to_hsv, split0))
         split2 = list(map(image_ops.hsv_to_rgb, split1))
-        join1 = array_ops.stack(split1)
-        join2 = array_ops.stack(split2)
+        join1 = array_ops_stack.stack(split1)
+        join2 = array_ops_stack.stack(split2)
         batch1, batch2, join1, join2 = self.evaluate(
             [batch1, batch2, join1, join2])
 
@@ -128,11 +129,11 @@ class RGBToYIQTest(test_util.TensorFlowTestCase):
         batch0 = constant_op.constant(inp)
         batch1 = image_ops.rgb_to_yiq(batch0)
         batch2 = image_ops.yiq_to_rgb(batch1)
-        split0 = array_ops.unstack(batch0)
+        split0 = array_ops_stack.unstack(batch0)
         split1 = list(map(image_ops.rgb_to_yiq, split0))
         split2 = list(map(image_ops.yiq_to_rgb, split1))
-        join1 = array_ops.stack(split1)
-        join2 = array_ops.stack(split2)
+        join1 = array_ops_stack.stack(split1)
+        join2 = array_ops_stack.stack(split2)
         batch1, batch2, join1, join2 = self.evaluate(
             [batch1, batch2, join1, join2])
 
@@ -160,11 +161,11 @@ class RGBToYUVTest(test_util.TensorFlowTestCase):
         batch0 = constant_op.constant(inp)
         batch1 = image_ops.rgb_to_yuv(batch0)
         batch2 = image_ops.yuv_to_rgb(batch1)
-        split0 = array_ops.unstack(batch0)
+        split0 = array_ops_stack.unstack(batch0)
         split1 = list(map(image_ops.rgb_to_yuv, split0))
         split2 = list(map(image_ops.yuv_to_rgb, split1))
-        join1 = array_ops.stack(split1)
-        join2 = array_ops.stack(split2)
+        join1 = array_ops_stack.stack(split1)
+        join2 = array_ops_stack.stack(split2)
         batch1, batch2, join1, join2 = self.evaluate(
             [batch1, batch2, join1, join2])
 
@@ -2049,7 +2050,7 @@ class CentralCropTest(test_util.TensorFlowTestCase):
           _ = image_ops.central_crop(x, 1.01)
 
   def testErrorOnInvalidShapes(self):
-    x_shapes = [None, [], [3], [3, 9], [3, 9, 3, 9, 3]]
+    x_shapes = [[], [3], [3, 9], [3, 9, 3, 9, 3]]
     for x_shape in x_shapes:
       x_np = np.ones(x_shape, dtype=np.float32)
       for use_gpu in [True, False]:
@@ -2333,6 +2334,55 @@ class PadToBoundingBoxTest(test_util.TensorFlowTestCase,
             offset_height=1,
             offset_width=1)
         self.evaluate(v)
+
+
+class ImageProjectiveTransform(test_util.TensorFlowTestCase):
+
+  def _testShapeTooLarge(self, cdtype, V2=True):
+    interpolation = "BILINEAR"
+    fill_mode = "REFLECT"
+    fill_value = 255
+    images = constant_op.constant(0.184634328, shape=[2, 5, 8, 3], dtype=cdtype)
+    transforms = constant_op.constant(
+        0.378575385, shape=[2, 8], dtype=dtypes.float32)
+    output_shape = constant_op.constant([1879048192, 1879048192],
+                                        shape=[2],
+                                        dtype=dtypes.int32)
+    with self.assertRaisesRegex(errors.InvalidArgumentError,
+                                r"Encountered overflow when multiplying"):
+      if V2:
+        self.evaluate(
+            gen_image_ops.ImageProjectiveTransformV2(
+                images=images,
+                transforms=transforms,
+                output_shape=output_shape,
+                interpolation=interpolation,
+                fill_mode=fill_mode,
+            )
+        )
+      else:
+        self.evaluate(
+            gen_image_ops.ImageProjectiveTransformV3(
+                images=images,
+                transforms=transforms,
+                output_shape=output_shape,
+                fill_value=fill_value,
+                interpolation=interpolation,
+                fill_mode=fill_mode,
+            )
+        )
+
+  def testShapeTooLargeFp32V2(self):
+    self._testShapeTooLarge(dtypes.float32)
+
+  def testShapeTooLargeBfloat16V2(self):
+    self._testShapeTooLarge(dtypes.bfloat16)
+
+  def testShapeTooLargeFp32V3(self):
+    self._testShapeTooLarge(dtypes.float32, False)
+
+  def testShapeTooLargeBfloat16V3(self):
+    self._testShapeTooLarge(dtypes.bfloat16, False)
 
 
 class InternalPadToBoundingBoxTest(test_util.TensorFlowTestCase,
@@ -4031,6 +4081,15 @@ class ResizeImageWithPadV1Test(test_util.TensorFlowTestCase):
 
     self._assertReturns(x, x_shape, y, y_shape)
 
+  def testImageResizeAntialiasWithInvalidInput(self):
+    with self.session():
+      with self.assertRaises((errors.InvalidArgumentError, ValueError)):
+        op = image_ops.resize_images_v2(
+            images=np.ones((2, 2, 2, 2)),
+            size=[1801181592, 1846789676],
+            antialias=True)
+        self.evaluate(op)
+
 
 # half_pixel_centers not supported by XLA
 @test_util.for_all_test_methods(test_util.disable_xla, "b/127616992")
@@ -4150,6 +4209,25 @@ class ResizeImageWithPadV2Test(test_util.TensorFlowTestCase):
     y_shape = [1, 2, 1]
 
     self._assertReturns(x, x_shape, y, y_shape)
+
+
+class ResizeNearestNeighborGrad(test_util.TensorFlowTestCase):
+
+  def testSizeTooLarge(self):
+    align_corners = True
+    half_pixel_centers = False
+    grads = constant_op.constant(1, shape=[1, 8, 16, 3], dtype=dtypes.float16)
+    size = constant_op.constant([1879048192, 1879048192],
+                                shape=[2],
+                                dtype=dtypes.int32)
+    with self.assertRaisesRegex(errors.InvalidArgumentError,
+                                r"Encountered overflow when multiplying"):
+      self.evaluate(
+          gen_image_ops.ResizeNearestNeighborGrad(
+              grads=grads,
+              size=size,
+              align_corners=align_corners,
+              half_pixel_centers=half_pixel_centers))
 
 
 class ResizeImageWithCropOrPadTest(test_util.TensorFlowTestCase):
@@ -4680,7 +4758,7 @@ class PngTest(test_util.TensorFlowTestCase):
 
       # Smooth ramps compress well, but not too well
       self.assertGreaterEqual(len(png0), 400)
-      self.assertLessEqual(len(png0), 750)
+      self.assertLessEqual(len(png0), 1150)
 
   def testSyntheticUint16(self):
     with self.cached_session():
@@ -4695,7 +4773,7 @@ class PngTest(test_util.TensorFlowTestCase):
 
       # Smooth ramps compress well, but not too well
       self.assertGreaterEqual(len(png0), 800)
-      self.assertLessEqual(len(png0), 1500)
+      self.assertLessEqual(len(png0), 2100)
 
   def testSyntheticTwoChannel(self):
     with self.cached_session():
@@ -4718,6 +4796,32 @@ class PngTest(test_util.TensorFlowTestCase):
       png0, image0, image1 = self.evaluate([png0, image0, image1])
       self.assertEqual(2, image0.shape[-1])
       self.assertAllEqual(image0, image1)
+
+  def testBatchedEncodeSynthetic(self):
+    with self.cached_session():
+      image0 = simple_color_ramp()
+      image_stack = np.broadcast_to(image0, (3, 4) + image0.shape)
+
+      png0 = self.evaluate(image_ops.encode_png(image0, compression=7))
+      png_stack = self.evaluate(
+          image_ops.encode_png(image_stack, compression=7)
+      )
+
+      # PNG is lossless
+      expected = np.broadcast_to(png0, (3, 4))
+      self.assertAllEqual(png_stack, expected)
+
+  def testBatchedZeroLengthEncodeSynthetic(self):
+    with self.cached_session():
+      image0 = simple_color_ramp()
+      image_stack = np.broadcast_to(image0, (3, 4) + image0.shape)
+      image_stack = image_stack[:0]
+
+      png_stack = self.evaluate(
+          image_ops.encode_png(image_stack, compression=7)
+      )
+
+      self.assertAllEqual(png_stack.shape, (0, 4))
 
   def testShape(self):
     # Shape function requires placeholders and a graph.
@@ -4792,6 +4896,176 @@ class GifTest(test_util.TensorFlowTestCase):
       self.assertAllEqual(image[0], frame0)
       self.assertAllEqual(image[1], frame1)
       self.assertAllEqual(image[2], frame2)
+
+
+class WebpTest(test_util.TensorFlowTestCase, parameterized.TestCase):
+
+  def _path(self, name):
+    base = "tensorflow/core/lib/webp/testdata/"
+    return os.path.join(base, name)
+
+  @parameterized.named_parameters([
+      ("_rgbNoise", "RGB_noise_large_pixels_115x115.webp", (1, 115, 115, 3)),
+      ("_lossless", "lossless_raw.webp", (1, 32, 32, 3)),
+      ("_alpha", "lossy_alpha1.webp", (1, 307, 1000, 4)),
+  ])
+  def testRegularFile(self, filename, expected_dimensions):
+    # Read a real WebP image, via both APIs and check they're equal.
+    with self.cached_session():
+      webp = io_ops.read_file(self._path(filename))
+      image0 = image_ops.decode_webp(webp)
+      image1 = image_ops.decode_image(webp)
+      webp, image0, image1 = self.evaluate([webp, image0, image1])
+      self.assertEqual(image0.shape, expected_dimensions)
+      self.assertAllEqual(image0, image1)
+
+  def testAnimation(self):
+    # Read a WebP animation file, via both APIs and check they're equal.
+    with self.cached_session():
+      webp = io_ops.read_file(self._path("bouncy_ball.webp"))
+      expected_dimensions = (15, 450, 450, 4)
+
+      image0 = image_ops.decode_webp(webp)
+      image1 = image_ops.decode_image(webp, expand_animations=True)
+      webp, image0, image1 = self.evaluate([webp, image0, image1])
+      self.assertEqual(image0.shape, expected_dimensions)
+      self.assertAllEqual(image0, image1)
+
+  def testAnimationFrame0(self):
+    # Read a WebP animation file, via both APIs, but drop
+    # animation. Compare frame 0.
+    with self.cached_session():
+      webp = io_ops.read_file(self._path("bouncy_ball.webp"))
+
+      expected_anim_dimensions = (15, 450, 450, 4)
+      expected_still_dimensions = (450, 450, 4)
+
+      # decode_webp will return all the frames, but we should get the
+      # same frame 0 in both cases.
+      image0 = image_ops.decode_webp(webp)
+      image1 = image_ops.decode_image(webp, expand_animations=False)
+      webp, image0, image1 = self.evaluate([webp, image0, image1])
+      self.assertEqual(image0.shape, expected_anim_dimensions)
+      self.assertEqual(image1.shape, expected_still_dimensions)
+
+      # Compare frame0 of image0 to image1.
+      self.assertAllEqual(image0[0, ...], image1)
+
+  def testChannelsArg(self):
+    # Shape function requires placeholders and a graph.
+    with ops.Graph().as_default():
+      with self.cached_session():
+        webp = io_ops.read_file(
+            self._path("RGB_noise_large_pixels_115x115.webp")
+        )
+
+        for channels in 0, 3, 4:
+          image = image_ops.decode_webp(webp, channels=channels)
+          self.assertEqual(
+              image.get_shape().as_list(), [None, None, None, channels or None]
+          )
+
+  def testInvalidChannels(self):
+    with self.cached_session():
+      webp = io_ops.read_file(self._path("RGB_noise_large_pixels_115x115.webp"))
+
+      # DecodeImage supports grayscale, but WebP does not.
+      message = "WebP only supports 3 or 4 channels"
+      with self.assertRaisesRegex(
+          (errors.InvalidArgumentError, ValueError), message
+      ):
+        op = image_ops.decode_webp(webp, channels=1)
+        self.evaluate(op)
+
+  @parameterized.named_parameters(
+      [("_int8", np.int8), ("_int16", np.int16), ("_float32", np.float32)]
+  )
+  def testUnsupportedDtypes(self, dtype):
+    with self.cached_session():
+      webp = io_ops.read_file(self._path("RGB_noise_large_pixels_115x115.webp"))
+
+      message = "WebP only supports uint8"
+      with self.assertRaisesRegex(
+          (errors.InvalidArgumentError, ValueError), message
+      ):
+        # Note: we're testing with decode_image, since decode_webp
+        # *statically* does not support anything other than uint8.
+        op = image_ops.decode_image(webp, dtype=dtype)
+        self.evaluate(op)
+
+
+class JxlTest(test_util.TensorFlowTestCase, parameterized.TestCase):
+
+  def _path(self, name):
+    base = "tensorflow/core/lib/jxl/testdata/"
+    return os.path.join(base, name)
+
+  @parameterized.named_parameters([
+      ("_rgb", "random_128x96_rbg.png", "random_128x96_rbg_q100.jxl"),
+      ("_rgba", "random_128x96_rbga.png", "random_128x96_rbga_q100.jxl"),
+      ("_gray", "random_128x96_gray.png", "random_128x96_gray_q100.jxl"),
+  ])
+  def testDecodeLossless(self, png_filename, jxl_filename):
+    with self.cached_session():
+      png_file = io_ops.read_file(self._path(png_filename))
+      png_image = self.evaluate(image_ops.decode_image(png_file))
+      jxl_file = io_ops.read_file(self._path(jxl_filename))
+      jxl_image0 = self.evaluate(image_ops.decode_image(jxl_file))
+      jxl_image1 = self.evaluate(image_ops.decode_jxl(jxl_file))
+      self.assertAllEqual(jxl_image0, png_image)
+      self.assertAllEqual(jxl_image1, png_image)
+
+  @parameterized.named_parameters([
+      ("_rgb", "random_128x96_rbg_q50.jxl", (96, 128, 3)),
+      ("_rgba", "random_128x96_rbga_q50.jxl", (96, 128, 4)),
+      ("_gray", "random_128x96_gray_q50.jxl", (96, 128, 1)),
+  ])
+  def testDecodeLossy(self, jxl_filename, expected_jxl_shape):
+    with self.cached_session():
+      jxl_file = io_ops.read_file(self._path(jxl_filename))
+      jxl_image0 = self.evaluate(image_ops.decode_image(jxl_file))
+      jxl_image1 = self.evaluate(image_ops.decode_jxl(jxl_file))
+      self.assertEqual(jxl_image0.shape, expected_jxl_shape)
+      self.assertEqual(jxl_image1.shape, expected_jxl_shape)
+
+  @parameterized.named_parameters([
+      ("_rgb_q50", "random_128x96_rbg_q50.jxl", 3),
+      ("_rgba_q50", "random_128x96_rbga_q50.jxl", 4),
+      ("_gray_q50", "random_128x96_gray_q50.jxl", 1),
+      ("_rgb_q100", "random_128x96_rbg_q100.jxl", 3),
+      ("_rgba_q100", "random_128x96_rbga_q100.jxl", 4),
+      ("_gray_q100", "random_128x96_gray_q100.jxl", 1),
+  ])
+  def testChannelsArgument(self, jxl_filename, jxl_channels):
+    with self.cached_session():
+      jxl_file = io_ops.read_file(self._path(jxl_filename))
+      for channels in (0, 1, 3, 4):
+        if channels not in (0, jxl_channels):
+          message = "Number of channels requested does not match input"
+          with self.assertRaisesRegex(
+              (errors.InvalidArgumentError, ValueError), message
+          ):
+            self.evaluate(
+                image_ops.decode_jxl(jxl_file, channels=channels)
+            )
+          continue
+        else:
+          image = self.evaluate(
+              image_ops.decode_jxl(jxl_file, channels=channels))
+          self.assertEqual(image.shape, (96, 128, channels or jxl_channels))
+
+  @parameterized.named_parameters(
+      [("_int8", np.int8), ("_int16", np.int16), ("_float32", np.float32)]
+  )
+  def testUnsupportedDtypeArgument(self, dtype):
+    with self.cached_session():
+      jxl_file = io_ops.read_file(self._path("random_128x96_rbga_q50.jxl"))
+      message = "JXL only supports uint8 for dtype"
+      with self.assertRaisesRegex(
+          (errors.InvalidArgumentError, ValueError), message
+      ):
+        # decode_jxl statically does not support anything other than uint8.
+        self.evaluate(image_ops.decode_image(jxl_file, dtype=dtype))
 
 
 class ConvertImageTest(test_util.TensorFlowTestCase):
@@ -5112,6 +5386,47 @@ class CombinedNonMaxSuppressionTest(test_util.TensorFlowTestCase):
           scores=scores_np,
           max_output_size_per_class=max_output_size_per_class,
           max_total_size=max_total_size)
+
+  def testLargeMaxOutputSizePerClass(self):
+    # Ensure the max_output_size_per_class doesn't result in overflows.
+    boxes = [[[
+        [0, 0, 1, 1],
+        [0, 0.1, 1, 1.1],
+        [0, -0.1, 1, 0.9],
+        [0, 10, 1, 11],
+        [0, 10.1, 1, 11.1],
+        [0, 100, 1, 101],
+    ]]]
+    scores = [[[0.9, 0.75, 0.6, 0.95, 0.5, 0.3]]]
+    nmsed_boxes, nmsed_scores, nmsed_classes, valid_detections = (
+        image_ops.combined_non_max_suppression(
+            boxes=boxes,
+            scores=scores,
+            max_output_size_per_class=2**31 - 1,
+            max_total_size=8,
+            pad_per_class=True,
+            clip_boxes=False,
+        )
+    )
+
+    self.assertAllClose(
+        nmsed_boxes,
+        [[
+            [0, 10, 1, 11],
+            [0, 0, 1, 1],
+            [0, 0.1, 1.0, 1.1],
+            [0, -0.1, 1, 0.9],
+            [0, 10.1, 1, 11.1],
+            [0, 100, 1, 101],
+            [0, 0, 0, 0],
+            [0, 0, 0, 0],
+        ]],
+    )
+    self.assertAllClose(nmsed_classes, [[3, 0, 1, 2, 4, 5, 0, 0]])
+    self.assertAllClose(
+        nmsed_scores, [[0.95, 0.9, 0.75, 0.6, 0.5, 0.3, 0.0, 0.0]]
+    )
+    self.assertAllClose(valid_detections, [6])
 
 
 class NonMaxSuppressionTest(test_util.TensorFlowTestCase):
@@ -6288,6 +6603,16 @@ class DecodeImageTest(test_util.TensorFlowTestCase, parameterized.TestCase):
             crop_size=[2065374891, 1145309325])
         self.evaluate(op)
 
+  def testImageCropAndResizeWithNon1DBoxes(self):
+    with self.assertRaisesRegex((errors.InvalidArgumentError, ValueError),
+                                "must be rank 1"):
+      op = image_ops_impl.crop_and_resize_v2(
+          image=np.ones((2, 2, 2, 2)),
+          boxes=np.ones((0, 4)),
+          box_indices=np.ones((0, 1)),
+          crop_size=[1, 1])
+      self.evaluate(op)
+
   @parameterized.named_parameters(
       ("_jpeg", "JPEG", "jpeg_merge_test1.jpg"),
       ("_png", "PNG", "lena_rgba.png"),
@@ -6361,6 +6686,116 @@ class DecodeImageTest(test_util.TensorFlowTestCase, parameterized.TestCase):
     image1_0 = array_ops.gather(image1, 0)
     image0, image1_0 = self.evaluate([image0, image1_0])
     self.assertAllEqual(image0, image1_0)
+
+  def testDecodeImageShapeInferenceInDataPipeline(self):
+    """Test that decode_image sets proper shape inference in tf.data pipelines.
+
+    This test verifies the fix for the issue where tf.image.decode_image
+    followed by tf.image.resize would fail with "ValueError: 'images' contains
+    no shape" when used in tf.data.Dataset.map() operations.
+
+    The fix ensures that when expand_animations=False, the output tensor shape
+    is properly set to [None, None, channels] for known channel counts or
+    [None, None, None] for unknown channel counts, enabling proper shape
+    inference for subsequent operations like resize.
+    """
+    # Create 2x2 RGB test image.
+    test_image = constant_op.constant(
+        [[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [255, 255, 0]]],
+        dtype=dtypes.uint8,
+    )
+    jpeg_bytes = gen_image_ops.encode_jpeg(test_image)
+
+    def process_image_fixed(image_bytes):
+      """Process function using expand_animations=False for shape inference."""
+      decoded = image_ops.decode_image(
+          image_bytes, channels=3, expand_animations=False
+      )
+      resized = image_ops.resize_images(decoded, [224, 224])
+      return resized
+
+    with self.cached_session():
+      # Test tf.data pipeline with decode_image + resize.
+      dataset_fixed = dataset_ops.Dataset.from_tensor_slices([jpeg_bytes])
+      dataset_fixed = dataset_fixed.map(process_image_fixed)
+
+      # Use get_single_element for graph mode compatibility.
+      processed_image = get_single_element.get_single_element(dataset_fixed)
+      processed_image_val = self.evaluate(processed_image)
+      self.assertEqual(processed_image_val.shape, (224, 224, 3))
+
+      # Verify shape inference with expand_animations=False.
+      decoded_fixed = image_ops.decode_image(
+          jpeg_bytes, channels=3, expand_animations=False
+      )
+      self.assertEqual(decoded_fixed.shape.rank, 3)
+
+      # Check shape compatibility in both graph and eager modes.
+      shape_list = decoded_fixed.get_shape().as_list()
+      self.assertEqual(shape_list[2], 3)
+      self.assertTrue(shape_list[0] is None or shape_list[0] == 2)
+      self.assertTrue(shape_list[1] is None or shape_list[1] == 2)
+
+      # Test different channel configurations.
+      # Note: decode_image only supports channels 0, 1, 3, 4 (not 2).
+      for channels in [0, 1, 3, 4]:
+        if channels == 0:
+          # Use auto-detection with RGB JPEG.
+          test_bytes = jpeg_bytes
+        elif channels == 1:
+          # Create grayscale test image.
+          gray_image = constant_op.constant(
+              [[128, 64], [192, 32]], dtype=dtypes.uint8
+          )
+          gray_image = array_ops.expand_dims(gray_image, -1)
+          test_bytes = gen_image_ops.encode_png(gray_image)
+        elif channels == 4:
+          # Create RGBA test image using PNG (JPEG doesn't support 4 channels).
+          rgba_image = constant_op.constant(
+              [
+                  [[255, 0, 0, 255], [0, 255, 0, 128]],
+                  [[0, 0, 255, 64], [255, 255, 0, 192]],
+              ],
+              dtype=dtypes.uint8,
+          )
+          test_bytes = gen_image_ops.encode_png(rgba_image)
+        else:
+          # Use RGB JPEG for 3-channel tests.
+          test_bytes = jpeg_bytes
+
+        decoded = image_ops.decode_image(
+            test_bytes, channels=channels, expand_animations=False
+        )
+        self.assertEqual(decoded.shape.rank, 3)
+
+        if channels == 0:
+          # Auto-detection case - shape depends on the image format used.
+          expected_shape = [None, None, None]
+        elif channels <= 4:
+          expected_shape = [None, None, channels]
+        else:
+          expected_shape = [None, None, None]
+
+        # Shape must be compatible for resize operations.
+        self.assertTrue(decoded.shape.is_compatible_with(expected_shape))
+
+      # Test automatic channel detection.
+      decoded_unknown = image_ops.decode_image(
+          jpeg_bytes, expand_animations=False
+      )
+      self.assertEqual(decoded_unknown.shape.rank, 3)
+
+      # Check shape compatibility with automatic channel detection.
+      shape_list_unknown = decoded_unknown.get_shape().as_list()
+      self.assertTrue(
+          shape_list_unknown[0] is None or shape_list_unknown[0] == 2
+      )
+      self.assertTrue(
+          shape_list_unknown[1] is None or shape_list_unknown[1] == 2
+      )
+      self.assertTrue(
+          shape_list_unknown[2] is None or shape_list_unknown[2] == 3
+      )
 
 
 if __name__ == "__main__":

@@ -17,15 +17,18 @@ limitations under the License.
 #include <stddef.h>
 
 #include <cstdint>
+#include <initializer_list>
+#include <limits>
+#include <memory>
 #include <vector>
 
 // Only use multi-threaded Eigen if ruy is disabled.
 #if !defined(TFLITE_WITH_RUY)
 #define TFLITE_WITH_MULTITHREADED_EIGEN
 #endif
-
-#include "tensorflow/lite/c/builtin_op_data.h"
-#include "tensorflow/lite/c/common.h"
+#include "absl/types/span.h"
+#include "tensorflow/lite/core/c/builtin_op_data.h"
+#include "tensorflow/lite/core/c/common.h"
 #include "tensorflow/lite/kernels/cpu_backend_context.h"
 #if defined(TFLITE_WITH_MULTITHREADED_EIGEN)
 #include "tensorflow/lite/kernels/eigen_support.h"
@@ -37,10 +40,10 @@ limitations under the License.
 #include "tensorflow/lite/kernels/internal/optimized/multithreaded_conv.h"
 #endif
 #include "tensorflow/lite/kernels/internal/optimized/optimized_ops.h"
-#include "tensorflow/lite/kernels/internal/quantization_util.h"
+#include "tensorflow/lite/kernels/internal/portable_tensor_utils.h"
 #include "tensorflow/lite/kernels/internal/reference/conv.h"
 #include "tensorflow/lite/kernels/internal/reference/integer_ops/conv.h"
-#include "tensorflow/lite/kernels/internal/tensor.h"
+#include "tensorflow/lite/kernels/internal/runtime_shape.h"
 #include "tensorflow/lite/kernels/internal/tensor_ctypes.h"
 #include "tensorflow/lite/kernels/internal/tensor_utils.h"
 #include "tensorflow/lite/kernels/kernel_util.h"
@@ -120,6 +123,8 @@ struct OpData {
 
   // Number of convolution groups.
   int32_t groups = 1;
+
+  TfLiteType quantized_bias_type = kTfLiteNoType;
 };
 
 inline PaddingType RuntimePaddingType(TfLitePadding padding) {
@@ -189,12 +194,6 @@ bool IsIm2ColRequired(const TfLiteTensor* input, TfLiteConvParams* params,
   // Return early as basic requirement is not met
   if (!need_im2col) return false;
 
-  // Special case for Hybrid, as it supports only non-dilated im2col currently
-  const bool is_hybrid_non_dilated = is_hybrid && need_non_dilated_im2col;
-  const bool is_quantized = input->type == kTfLiteUInt8 ||
-                            input->type == kTfLiteInt8 ||
-                            input->type == kTfLiteInt16;
-
   switch (kernel_type) {
     case kReference:
       if (is_hybrid) {
@@ -204,13 +203,12 @@ bool IsIm2ColRequired(const TfLiteTensor* input, TfLiteConvParams* params,
       }
     case kGenericOptimized:
     case kCblasOptimized:
-      if (is_hybrid && !need_non_dilated_im2col) {
-        return false;
-      } else {
-        return true;
-      }
+      // `need_im2col` is always satisfied.
+      return true;
     case kMultithreadOptimized:
-      if (is_hybrid_non_dilated || is_quantized ||
+      if (input->type == kTfLiteUInt8 ||  //
+          input->type == kTfLiteInt8 ||   //
+          input->type == kTfLiteInt16 ||  // quantized.
           !data->supports_multithreaded_kernel) {
         return true;
       } else {
@@ -354,6 +352,7 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
   // or equals (normal conv).
   auto input_channel = input->dims->data[3];
   auto filter_input_channel = filter->dims->data[3];
+  TF_LITE_ENSURE(context, filter_input_channel > 0);
   TF_LITE_ENSURE_EQ(context, input_channel % filter_input_channel, 0);
   data->groups = input_channel / filter_input_channel;
 
@@ -364,10 +363,6 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
                      input_type == kTfLiteInt8 || input_type == kTfLiteInt16);
   TF_LITE_ENSURE_TYPES_EQ(context, output->type, input_type);
 
-  if (input_type == kTfLiteInt16) {
-    TF_LITE_ENSURE_EQ(context, input->params.zero_point, 0);
-    TF_LITE_ENSURE_EQ(context, output->params.zero_point, 0);
-  }
   // Filter must have zero zero-points in per-channel quantization.
   if (input_type == kTfLiteInt16 || input_type == kTfLiteInt8) {
     TF_LITE_ENSURE_EQ(context, filter->quantization.type,
@@ -375,10 +370,20 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
     const auto* affine_quantization =
         reinterpret_cast<TfLiteAffineQuantization*>(
             filter->quantization.params);
-    for (int i = 0; i < affine_quantization->zero_point->size; ++i) {
-      TF_LITE_ENSURE_EQ(context, affine_quantization->zero_point->data[i], 0);
+    if (affine_quantization->zero_point) {
+      for (int i = 0; i < affine_quantization->zero_point->size; ++i) {
+        TF_LITE_ENSURE_EQ(context, affine_quantization->zero_point->data[i], 0);
+      }
     }
   }
+
+  // Validate stride values
+  TF_LITE_ENSURE(context, params->stride_height > 0);
+  TF_LITE_ENSURE(context, params->stride_width > 0);
+
+  // Validate dilation values
+  TF_LITE_ENSURE(context, params->dilation_height_factor > 0);
+  TF_LITE_ENSURE(context, params->dilation_width_factor > 0);
 
   const TfLiteTensor* bias = nullptr;
 
@@ -401,15 +406,49 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
     TF_LITE_ENSURE_EQ(context, NumElements(bias), SizeOfDimension(filter, 0));
   }
 
+  if (input_type == kTfLiteInt16) {
+    // Quantization should be symmetric.
+    TF_LITE_ENSURE_EQ(context, input->params.zero_point, 0);
+    TF_LITE_ENSURE_EQ(context, output->params.zero_point, 0);
+
+    // Check quantized_bias_type is either kTfLiteInt64 or kTfLiteInt32.
+    if (params->quantized_bias_type != kTfLiteFloat32) {
+      TF_LITE_ENSURE(context, params->quantized_bias_type == kTfLiteInt32 ||
+                                  params->quantized_bias_type == kTfLiteInt64);
+      TF_LITE_ENSURE(context, (bias == nullptr) ||
+                                  bias->type == params->quantized_bias_type);
+      data->quantized_bias_type = params->quantized_bias_type;
+    }
+  }
+
   const bool is_hybrid =
       (input->type == kTfLiteFloat32 &&
-       (filter->type == kTfLiteUInt8 || filter->type == kTfLiteInt8));
+       (filter->type == kTfLiteUInt8 || filter->type == kTfLiteInt8 ||
+        filter->type == kTfLiteInt4));
 
-  if (is_hybrid && filter->type == kTfLiteInt8 &&
+  if (is_hybrid) {
+    int input_num_elements = 0;
+    TF_LITE_ENSURE_MSG(
+        context, CheckedNumElements(input, input_num_elements) == kTfLiteOk,
+        "%s", "Conv hybrid input has too many elements.");
+  }
+  if (filter->type == kTfLiteInt4) {
+    int filter_num_elements = 0;
+    TF_LITE_ENSURE_MSG(
+        context, CheckedNumElements(filter, filter_num_elements) == kTfLiteOk,
+        "%s", "Conv int4 filter has too many elements.");
+  }
+
+  if (filter->quantization.type == kTfLiteAffineQuantization) {
+    TF_LITE_ENSURE(context, filter->quantization.params);
+    TF_LITE_ENSURE(context, reinterpret_cast<TfLiteAffineQuantization*>(
+                                filter->quantization.params)
+                                ->scale);
+  }
+
+  if (is_hybrid &&
+      (filter->type == kTfLiteInt8 || filter->type == kTfLiteInt4) &&
       filter->quantization.type == kTfLiteAffineQuantization &&
-      filter->quantization.params &&
-      reinterpret_cast<TfLiteAffineQuantization*>(filter->quantization.params)
-          ->scale &&
       reinterpret_cast<TfLiteAffineQuantization*>(filter->quantization.params)
               ->scale->size > 1) {
     const auto* affine_quantization =
@@ -432,11 +471,13 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
       (params->dilation_width_factor == 1) &&
       (params->dilation_height_factor == 1) &&
       (filter->allocation_type != kTfLiteArenaRw) && !IsDynamicTensor(filter);
+  data->need_hwcn_weights =
+      input->type == kTfLiteFloat32 && data->supports_multithreaded_kernel;
 
   int channels_in = filter->dims->data[3];
   int channels_out = filter->dims->data[0];
-  int width = input->dims->data[2];
-  int height = input->dims->data[1];
+  int input_width = input->dims->data[2];
+  int input_height = input->dims->data[1];
   int filter_width = filter->dims->data[2];
   int filter_height = filter->dims->data[1];
   int batches = input->dims->data[0];
@@ -446,19 +487,32 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
   int out_width, out_height;
   data->padding = ComputePaddingHeightWidth(
       params->stride_height, params->stride_width,
-      params->dilation_height_factor, params->dilation_width_factor, height,
-      width, filter_height, filter_width, padding, &out_height, &out_width);
+      params->dilation_height_factor, params->dilation_width_factor,
+      input_height, input_width, filter_height, filter_width, padding,
+      &out_height, &out_width);
 
   size_t im2col_type_size;
   TF_LITE_ENSURE_STATUS(GetSizeOfType(context, input->type, &im2col_type_size));
-  // Note that we intentionally promote the first multiplicand (i.e. 'batches')
-  // to 'size_t' to avoid integer overflow here.
-  const size_t im2col_bytes = static_cast<size_t>(batches) * out_height *
-                              out_width * channels_in * filter_height *
-                              filter_width * im2col_type_size;
+  size_t im2col_elements = 0;
+  size_t im2col_bytes = 0;
+  const bool requires_im2col =
+      IsIm2ColRequired(input, params, filter, data, is_hybrid, kernel_type);
+  if (requires_im2col) {
+    TF_LITE_ENSURE_OK(
+        context,
+        CheckedShapeProduct(context,
+                            {batches, out_height, out_width, channels_in,
+                             filter_height, filter_width},
+                            "Conv im2col size overflowed.", im2col_elements));
+    TF_LITE_ENSURE_MSG(
+        context,
+        MultiplyAndCheckOverflow(im2col_elements, im2col_type_size,
+                                 &im2col_bytes) == kTfLiteOk,
+        "Conv im2col byte size overflowed.");
+  }
   TF_LITE_ENSURE_STATUS(AllocateTemporaryTensorsIfRequired(
       context, node, is_hybrid, data->is_hybrid_per_channel, kernel_type,
-      im2col_bytes));
+      /*im2col_bytes=*/im2col_bytes));
 
   TF_LITE_ENSURE(context, has_bias);
 
@@ -486,48 +540,76 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
         data->per_channel_output_shift.data(), channels_out));
   }
 
-  TfLiteIntArray* output_size = TfLiteIntArrayCreate(4);
+  std::unique_ptr<TfLiteIntArray, void (*)(TfLiteIntArray*)> output_size(
+      TfLiteIntArrayCreate(4), TfLiteIntArrayFree);
   output_size->data[0] = batches;
   output_size->data[1] = out_height;
   output_size->data[2] = out_width;
   output_size->data[3] = channels_out;
-  auto output_status = context->ResizeTensor(context, output, output_size);
+  auto output_status =
+      context->ResizeTensor(context, output, output_size.release());
 
   if (output_status != kTfLiteOk) return output_status;
 
+  const RuntimeShape filter_shape = GetTensorShape(filter);
+
   if (data->need_im2col) {
+    // Protect downstream kernels (Im2col, TransposeIm2col) that rely
+    // on 32-bit signed integers for their FlatSize() and pointer arithmetic.
+    if (im2col_elements > std::numeric_limits<int32_t>::max()) {
+      TF_LITE_KERNEL_LOG(
+          context,
+          "Conv im2col elements (%zu) exceed the 32-bit integer limit.",
+          im2col_elements);
+      return kTfLiteError;
+    }
     node->temporaries->data[data->im2col_index] = data->im2col_id;
 
-    TfLiteIntArray* im2col_size = TfLiteIntArrayCreate(4);
-
-    auto filter_input_channel = filter->dims->data[3];
-    im2col_size->data[0] = output_size->data[0];
-    im2col_size->data[1] = output_size->data[1];
-    im2col_size->data[2] = output_size->data[2];
-    im2col_size->data[3] = filter_input_channel * filter_height * filter_width;
+    std::unique_ptr<TfLiteIntArray, void (*)(TfLiteIntArray*)> im2col_size(
+        TfLiteIntArrayCreate(4), TfLiteIntArrayFree);
+    int im2col_depth = 0;
+    TF_LITE_ENSURE_MSG(
+        context,
+        filter_shape.CheckedSizeFromDimension(/*start=*/1, im2col_depth), "%s",
+        "Conv im2col depth overflowed.");
+    im2col_size->data[0] = batches;
+    im2col_size->data[1] = out_height;
+    im2col_size->data[2] = out_width;
+    im2col_size->data[3] = im2col_depth;
 
     TfLiteTensor* im2col =
         &context->tensors[node->temporaries->data[data->im2col_index]];
     im2col->type = input->type;
     if (is_hybrid) {
-      im2col->type = filter->type;
+      im2col->type = filter->type == kTfLiteInt4 ? kTfLiteInt8 : filter->type;
     }
     im2col->allocation_type = kTfLiteArenaRw;
-    auto im2col_status = context->ResizeTensor(context, im2col, im2col_size);
+    auto im2col_status =
+        context->ResizeTensor(context, im2col, im2col_size.release());
     if (im2col_status != kTfLiteOk) return im2col_status;
   }
 
   if (data->need_hwcn_weights) {
     node->temporaries->data[data->hwcn_weights_index] = data->hwcn_weights_id;
-    TfLiteIntArray* hwcn_weights_size = TfLiteIntArrayCreate(2);
 
     // Because we're treating the filter weights as a matrix when we do the
     // transpose, we allocate the buffer with a two-dimensional shape, where one
     // dimension is the number of elements in each filter, and the second is the
     // total number of filters.
-    auto filter_input_channel = filter->dims->data[3];
-    hwcn_weights_size->data[0] =
-        (filter_height * filter_width * filter_input_channel);
+    int hwcn_filter_size = 0;
+    TF_LITE_ENSURE_MSG(
+        context,
+        filter_shape.CheckedSizeFromDimension(/*start=*/1, hwcn_filter_size),
+        "%s", "Conv HWCN weights size overflowed.");
+    int hwcn_weights_elements = 0;
+    TF_LITE_ENSURE_OK(context, CheckedShapeProductToInt(
+                                   context, {hwcn_filter_size, channels_out},
+                                   "Conv HWCN weights indexing overflowed.",
+                                   hwcn_weights_elements));
+
+    std::unique_ptr<TfLiteIntArray, void (*)(TfLiteIntArray*)>
+        hwcn_weights_size(TfLiteIntArrayCreate(2), TfLiteIntArrayFree);
+    hwcn_weights_size->data[0] = hwcn_filter_size;
     hwcn_weights_size->data[1] = channels_out;
 
     TfLiteTensor* hwcn_weights =
@@ -536,8 +618,8 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
     hwcn_weights->name = "Conv_hwcn_weights";
     hwcn_weights->allocation_type = kTfLiteArenaRwPersistent;
 
-    auto hwcn_weights_status =
-        context->ResizeTensor(context, hwcn_weights, hwcn_weights_size);
+    auto hwcn_weights_status = context->ResizeTensor(
+        context, hwcn_weights, hwcn_weights_size.release());
     if (hwcn_weights_status != kTfLiteOk) return hwcn_weights_status;
 
     // TODO(petewarden): If Resize() is called when the size hasn't actually
@@ -572,13 +654,21 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
     // implementation for why we need to allocate for the height of the inputs
     // flattened to 2D.
     TF_LITE_ENSURE(context, channels_in != 0);
-    const int height = NumElements(input) / channels_in;
-    int scaling_dims[1] = {height};
+    int flattened_input_height = 0;
+    TF_LITE_ENSURE_OK(
+        context,
+        CheckedShapeProductToInt(
+            context, {batches, input_height, input_width, data->groups},
+            "Conv hybrid scaling factors size overflowed.",
+            flattened_input_height));
+    int scaling_dims[1] = {flattened_input_height};
     if (!TfLiteIntArrayEqualsArray(scaling_factors->dims, 1, scaling_dims)) {
-      TfLiteIntArray* scaling_factors_size = TfLiteIntArrayCreate(1);
-      scaling_factors_size->data[0] = height;
-      TF_LITE_ENSURE_OK(context, context->ResizeTensor(context, scaling_factors,
-                                                       scaling_factors_size));
+      std::unique_ptr<TfLiteIntArray, void (*)(TfLiteIntArray*)>
+          scaling_factors_size(TfLiteIntArrayCreate(1), TfLiteIntArrayFree);
+      scaling_factors_size->data[0] = flattened_input_height;
+      TF_LITE_ENSURE_OK(context,
+                        context->ResizeTensor(context, scaling_factors,
+                                              scaling_factors_size.release()));
     }
 
     node->temporaries->data[data->accum_scratch_index] = data->accum_scratch_id;
@@ -588,21 +678,34 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
                                        &accum_scratch));
     accum_scratch->type = kTfLiteInt32;
     accum_scratch->allocation_type = kTfLiteArenaRw;
-    const int scratch_width = batches * out_height * out_width;
+    int scratch_width = 0;
+    TF_LITE_ENSURE_OK(
+        context, CheckedShapeProductToInt(
+                     context, {batches, out_height, out_width},
+                     "Conv hybrid scratch size overflowed.", scratch_width));
+    int accum_scratch_elements = 0;
+    TF_LITE_ENSURE_OK(context, CheckedShapeProductToInt(
+                                   context, {channels_out, scratch_width},
+                                   "Conv hybrid scratch indexing overflowed.",
+                                   accum_scratch_elements));
     int accum_scratch_dims[2] = {channels_out, scratch_width};
     if (!TfLiteIntArrayEqualsArray(accum_scratch->dims, 2,
                                    accum_scratch_dims)) {
-      TfLiteIntArray* accum_scratch_size = TfLiteIntArrayCreate(2);
+      std::unique_ptr<TfLiteIntArray, void (*)(TfLiteIntArray*)>
+          accum_scratch_size(TfLiteIntArrayCreate(2), TfLiteIntArrayFree);
       accum_scratch_size->data[0] = channels_out;
       accum_scratch_size->data[1] = scratch_width;
-      TF_LITE_ENSURE_OK(context, context->ResizeTensor(context, accum_scratch,
-                                                       accum_scratch_size));
+      TF_LITE_ENSURE_OK(context,
+                        context->ResizeTensor(context, accum_scratch,
+                                              accum_scratch_size.release()));
     }
 
     if (data->is_hybrid_per_channel) {
       const auto* affine_quantization =
           reinterpret_cast<TfLiteAffineQuantization*>(
               filter->quantization.params);
+      TF_LITE_ENSURE(context, affine_quantization);
+      TF_LITE_ENSURE(context, affine_quantization->scale);
       TF_LITE_ENSURE_EQ(
           context, affine_quantization->scale->size,
           filter->dims->data[affine_quantization->quantized_dimension]);
@@ -615,14 +718,15 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
       input_offsets->allocation_type = kTfLiteArenaRw;
       // See above comment for the need to allocate for height of inputs.
       TF_LITE_ENSURE(context, channels_in != 0);
-      const int height = NumElements(input) / channels_in;
-      const int input_offset_dims[1] = {height};
+      const int input_offset_dims[1] = {flattened_input_height};
       if (!TfLiteIntArrayEqualsArray(input_offsets->dims, 1,
                                      input_offset_dims)) {
-        TfLiteIntArray* input_offsets_size = TfLiteIntArrayCreate(1);
+        std::unique_ptr<TfLiteIntArray, void (*)(TfLiteIntArray*)>
+            input_offsets_size(TfLiteIntArrayCreate(1), TfLiteIntArrayFree);
         input_offsets_size->data[0] = input_offset_dims[0];
-        TF_LITE_ENSURE_OK(context, context->ResizeTensor(context, input_offsets,
-                                                         input_offsets_size));
+        TF_LITE_ENSURE_OK(context,
+                          context->ResizeTensor(context, input_offsets,
+                                                input_offsets_size.release()));
       }
       node->temporaries->data[data->row_sums_index] = data->row_sums_id;
       TfLiteTensor* row_sums;
@@ -635,10 +739,12 @@ TfLiteStatus Prepare(KernelType kernel_type, TfLiteContext* context,
       // See above comment for the need to allocate for height of inputs.
       const int row_sums_dims[1] = {channels_out};
       if (!TfLiteIntArrayEqualsArray(row_sums->dims, 1, row_sums_dims)) {
-        TfLiteIntArray* row_sums_size = TfLiteIntArrayCreate(1);
+        std::unique_ptr<TfLiteIntArray, void (*)(TfLiteIntArray*)>
+            row_sums_size(TfLiteIntArrayCreate(1), TfLiteIntArrayFree);
         row_sums_size->data[0] = row_sums_dims[0];
         TF_LITE_ENSURE_OK(
-            context, context->ResizeTensor(context, row_sums, row_sums_size));
+            context,
+            context->ResizeTensor(context, row_sums, row_sums_size.release()));
       }
     }
   }
@@ -684,6 +790,19 @@ void EvalQuantized(TfLiteContext* context, TfLiteNode* node,
     effective_kernel_type = kReference;
   }
 
+  const uint8_t* filter_data = nullptr;
+  std::unique_ptr<int8_t[]> unpacked_filter_data = nullptr;
+  if (filter->type == kTfLiteInt4) {
+    const size_t bytes_unpacked = filter->bytes * 2;
+    unpacked_filter_data = std::make_unique<int8_t[]>(bytes_unpacked);
+    tflite::tensor_utils::UnpackPackedIntToInt8(
+        GetTensorData<int8_t>(filter), GetTensorShape(filter).FlatSize(),
+        /*bit_width=*/4, unpacked_filter_data.get());
+    filter_data = reinterpret_cast<const uint8_t*>(unpacked_filter_data.get());
+  } else {
+    filter_data = GetTensorData<uint8_t>(filter);
+  }
+
   ConvParams op_params;
   op_params.padding_type = PaddingType::kSame;
   op_params.padding_values.width = data->padding.width;
@@ -703,10 +822,10 @@ void EvalQuantized(TfLiteContext* context, TfLiteNode* node,
     case kReference: {
       reference_ops::Conv(
           op_params, GetTensorShape(input), GetTensorData<uint8_t>(input),
-          GetTensorShape(filter), GetTensorData<uint8_t>(filter),
-          GetTensorShape(bias), GetTensorData<int32_t>(bias),
-          GetTensorShape(output), GetTensorData<uint8_t>(output),
-          GetTensorShape(im2col), GetTensorData<uint8_t>(im2col),
+          GetTensorShape(filter), filter_data, GetTensorShape(bias),
+          GetTensorData<int32_t>(bias), GetTensorShape(output),
+          GetTensorData<uint8_t>(output), GetTensorShape(im2col),
+          GetTensorData<uint8_t>(im2col),
           /* cpu_backend_context = */ nullptr);
       break;
     }
@@ -716,10 +835,10 @@ void EvalQuantized(TfLiteContext* context, TfLiteNode* node,
       // There is only one optimized implementation for Quantized Conv.
       optimized_ops::Conv(
           op_params, GetTensorShape(input), GetTensorData<uint8_t>(input),
-          GetTensorShape(filter), GetTensorData<uint8_t>(filter),
-          GetTensorShape(bias), GetTensorData<int32_t>(bias),
-          GetTensorShape(output), GetTensorData<uint8_t>(output),
-          GetTensorShape(im2col), GetTensorData<uint8_t>(im2col),
+          GetTensorShape(filter), filter_data, GetTensorShape(bias),
+          GetTensorData<int32_t>(bias), GetTensorShape(output),
+          GetTensorData<uint8_t>(output), GetTensorShape(im2col),
+          GetTensorData<uint8_t>(im2col),
           CpuBackendContext::GetFromContext(context));
       break;
     }
@@ -758,31 +877,65 @@ void EvalQuantizedPerChannel(TfLiteContext* context, TfLiteNode* node,
     effective_kernel_type = kReference;
   }
 
+  const int8_t* filter_data = nullptr;
+  std::unique_ptr<int8_t[]> unpacked_filter_data = nullptr;
+  if (filter->type == kTfLiteInt4) {
+    const size_t bytes_unpacked = filter->bytes * 2;
+    unpacked_filter_data = std::make_unique<int8_t[]>(bytes_unpacked);
+    tflite::tensor_utils::UnpackPackedIntToInt8(
+        GetTensorData<int8_t>(filter), GetTensorShape(filter).FlatSize(),
+        /*bit_width=*/4, unpacked_filter_data.get());
+    filter_data = unpacked_filter_data.get();
+  } else {
+    filter_data = GetTensorData<int8_t>(filter);
+  }
+
   switch (effective_kernel_type) {
     case kReference: {
-      reference_integer_ops::ConvPerChannel(
-          op_params, data->per_channel_output_multiplier.data(),
-          data->per_channel_output_shift.data(), GetTensorShape(input),
-          GetTensorData<int8>(input), GetTensorShape(filter),
-          GetTensorData<int8>(filter), GetTensorShape(bias),
-          GetTensorData<int32>(bias), GetTensorShape(output),
-          GetTensorData<int8>(output));
+      switch (filter->type) {
+        case kTfLiteInt4:
+        case kTfLiteInt8: {
+          reference_integer_ops::ConvPerChannel(
+              op_params, data->per_channel_output_multiplier.data(),
+              data->per_channel_output_shift.data(), GetTensorShape(input),
+              GetTensorData<int8>(input), GetTensorShape(filter), filter_data,
+              GetTensorShape(bias), GetTensorData<int32>(bias),
+              GetTensorShape(output), GetTensorData<int8>(output));
+          break;
+        }
+
+        default: {
+          TF_LITE_KERNEL_LOG(context,
+                             "Weight type %s (%d) not supported for filter.",
+                             TfLiteTypeGetName(filter->type), filter->type);
+          break;
+        }
+      }
       break;
     }
     case kGenericOptimized:
     case kMultithreadOptimized:
-    case kCblasOptimized: {
-      optimized_integer_ops::ConvPerChannel(
-          op_params, data->per_channel_output_multiplier.data(),
-          data->per_channel_output_shift.data(), GetTensorShape(input),
-          GetTensorData<int8>(input), GetTensorShape(filter),
-          GetTensorData<int8>(filter), GetTensorShape(bias),
-          GetTensorData<int32>(bias), GetTensorShape(output),
-          GetTensorData<int8>(output), GetTensorShape(im2col),
-          GetTensorData<int8>(im2col),
-          CpuBackendContext::GetFromContext(context));
-      break;
-    }
+    case kCblasOptimized:
+      switch (filter->type) {
+        case kTfLiteInt4:
+        case kTfLiteInt8: {
+          optimized_integer_ops::ConvPerChannel(
+              op_params, data->per_channel_output_multiplier.data(),
+              data->per_channel_output_shift.data(), GetTensorShape(input),
+              GetTensorData<int8>(input), GetTensorShape(filter), filter_data,
+              GetTensorShape(bias), GetTensorData<int32>(bias),
+              GetTensorShape(output), GetTensorData<int8>(output),
+              GetTensorShape(im2col), GetTensorData<int8>(im2col),
+              CpuBackendContext::GetFromContext(context));
+          break;
+        }
+        default: {
+          TF_LITE_KERNEL_LOG(context,
+                             "Weight type %s (%d) not supported for filter.",
+                             TfLiteTypeGetName(filter->type), filter->type);
+          break;
+        }
+      }
   }
 }
 
@@ -824,34 +977,47 @@ void EvalQuantizedPerChannel16x8(TfLiteContext* context, TfLiteNode* node,
                             filter->params.zero_point ||
                             output->params.zero_point;
 
-  // Fallback to reference kernel when bias_type is int64 as
-  // there is no optimized kernel for int64 bias yet.
-  if (bias && bias->type == kTfLiteInt64) {
-    reference_integer_ops::ConvPerChannel(
-        op_params, data->per_channel_output_multiplier.data(),
-        data->per_channel_output_shift.data(), GetTensorShape(input),
-        GetTensorData<int16>(input), GetTensorShape(filter),
-        GetTensorData<int8>(filter), GetTensorShape(bias),
-        GetTensorData<std::int64_t>(bias), GetTensorShape(output),
-        GetTensorData<int16>(output));
-  } else if (effective_kernel_type == kReference || has_non_zero_point) {
-    reference_integer_ops::ConvPerChannel(
-        op_params, data->per_channel_output_multiplier.data(),
-        data->per_channel_output_shift.data(), GetTensorShape(input),
-        GetTensorData<int16>(input), GetTensorShape(filter),
-        GetTensorData<int8>(filter), GetTensorShape(bias),
-        GetTensorData<std::int32_t>(bias), GetTensorShape(output),
-        GetTensorData<int16>(output));
+  const int8_t* filter_data = nullptr;
+  std::unique_ptr<int8_t[]> unpacked_filter_data = nullptr;
+  if (filter->type == kTfLiteInt4) {
+    const size_t bytes_unpacked = filter->bytes * 2;
+    unpacked_filter_data = std::make_unique<int8_t[]>(bytes_unpacked);
+    tflite::tensor_utils::UnpackPackedIntToInt8(
+        GetTensorData<int8_t>(filter), GetTensorShape(filter).FlatSize(),
+        /*bit_width=*/4, unpacked_filter_data.get());
+    filter_data = unpacked_filter_data.get();
   } else {
-    optimized_integer_ops::ConvPerChannel(
+    filter_data = GetTensorData<int8_t>(filter);
+  }
+
+  if (data->quantized_bias_type == kTfLiteInt32) {
+    if (effective_kernel_type == kReference || has_non_zero_point) {
+      reference_integer_ops::ConvPerChannel(
+          op_params, data->per_channel_output_multiplier.data(),
+          data->per_channel_output_shift.data(), GetTensorShape(input),
+          GetTensorData<int16>(input), GetTensorShape(filter), filter_data,
+          GetTensorShape(bias), GetTensorData<int32_t>(bias),
+          GetTensorShape(output), GetTensorData<int16>(output));
+    } else {
+      optimized_integer_ops::ConvPerChannel(
+          op_params, data->per_channel_output_multiplier.data(),
+          data->per_channel_output_shift.data(), GetTensorShape(input),
+          GetTensorData<int16_t>(input), GetTensorShape(filter), filter_data,
+          GetTensorShape(bias), GetTensorData<int32_t>(bias),
+          GetTensorShape(output), GetTensorData<int16_t>(output),
+          GetTensorShape(im2col), GetTensorData<int16_t>(im2col),
+          CpuBackendContext::GetFromContext(context));
+    }
+  } else {
+    TFLITE_DCHECK(!has_non_zero_point);
+    // Fallback to reference kernel when bias_type is int64 as
+    // there is no optimized kernel for int64 bias yet.
+    reference_integer_ops::ConvPerChannel(
         op_params, data->per_channel_output_multiplier.data(),
         data->per_channel_output_shift.data(), GetTensorShape(input),
-        GetTensorData<int16_t>(input), GetTensorShape(filter),
-        GetTensorData<int8_t>(filter), GetTensorShape(bias),
-        GetTensorData<std::int32_t>(bias), GetTensorShape(output),
-        GetTensorData<int16_t>(output), GetTensorShape(im2col),
-        GetTensorData<int16_t>(im2col),
-        CpuBackendContext::GetFromContext(context));
+        GetTensorData<int16>(input), GetTensorShape(filter), filter_data,
+        GetTensorShape(bias), GetTensorData<int64_t>(bias),
+        GetTensorShape(output), GetTensorData<int16>(output));
   }
 }
 
@@ -992,11 +1158,9 @@ TfLiteStatus EvalHybridPerChannel(TfLiteContext* context, TfLiteNode* node,
   }
 
   int8_t* im2col_ptr = nullptr;
-  int8_t* filter_ptr = nullptr;
   if (im2col != nullptr) {
     im2col_ptr = im2col->data.int8;
   }
-  filter_ptr = filter->data.int8;
   const auto* affine_quantization =
       reinterpret_cast<TfLiteAffineQuantization*>(filter->quantization.params);
 
@@ -1013,6 +1177,19 @@ TfLiteStatus EvalHybridPerChannel(TfLiteContext* context, TfLiteNode* node,
     effective_kernel_type = kReference;
   }
 
+  const int8_t* filter_data = nullptr;
+  std::unique_ptr<int8_t[]> unpacked_filter_data = nullptr;
+  if (filter->type == kTfLiteInt4) {
+    const size_t bytes_unpacked = filter->bytes * 2;
+    unpacked_filter_data = std::make_unique<int8_t[]>(bytes_unpacked);
+    tflite::tensor_utils::UnpackPackedIntToInt8(
+        GetTensorData<int8_t>(filter), GetTensorShape(filter).FlatSize(),
+        /*bit_width=*/4, unpacked_filter_data.get());
+    filter_data = unpacked_filter_data.get();
+  } else {
+    filter_data = GetTensorData<int8_t>(filter);
+  }
+
   ConvParams op_params;
   op_params.padding_type = PaddingType::kSame;
   op_params.padding_values.width = data->padding.width;
@@ -1027,7 +1204,7 @@ TfLiteStatus EvalHybridPerChannel(TfLiteContext* context, TfLiteNode* node,
     case kReference:
       reference_ops::HybridConvPerChannel(
           op_params, scaling_factors_ptr, GetTensorShape(input),
-          quantized_input_ptr_batch, GetTensorShape(filter), filter_ptr,
+          quantized_input_ptr_batch, GetTensorShape(filter), filter_data,
           GetTensorShape(bias), GetTensorData<float>(bias),
           GetTensorShape(output), GetTensorData<float>(output),
           GetTensorShape(im2col), im2col_ptr, affine_quantization->scale->data,
@@ -1046,7 +1223,7 @@ TfLiteStatus EvalHybridPerChannel(TfLiteContext* context, TfLiteNode* node,
           GetTemporarySafe(context, node, data->accum_scratch_index, &scratch));
       optimized_ops::HybridConvPerChannel(
           op_params, scaling_factors_ptr, GetTensorShape(input),
-          quantized_input_ptr_batch, GetTensorShape(filter), filter_ptr,
+          quantized_input_ptr_batch, GetTensorShape(filter), filter_data,
           GetTensorShape(bias), GetTensorData<float>(bias),
           GetTensorShape(output), GetTensorData<float>(output),
           GetTensorShape(im2col), im2col_ptr, affine_quantization->scale->data,
@@ -1088,6 +1265,15 @@ TfLiteStatus EvalHybrid(TfLiteContext* context, TfLiteNode* node,
                     GetTemporarySafe(context, node, data->scaling_factors_index,
                                      &scaling_factors_tensor));
   float* scaling_factors_ptr = GetTensorData<float>(scaling_factors_tensor);
+  float scale = filter->params.scale;
+  if (filter->quantization.type == kTfLiteAffineQuantization) {
+    const auto* affine_quantization =
+        reinterpret_cast<TfLiteAffineQuantization*>(
+            filter->quantization.params);
+    if (affine_quantization->scale->size > 1) {
+      scale = affine_quantization->scale->data[0];
+    }
+  }
 
   // Per-batch input quantization for higher accuracy.
   {
@@ -1098,8 +1284,21 @@ TfLiteStatus EvalHybrid(TfLiteContext* context, TfLiteNode* node,
       tensor_utils::SymmetricQuantizeFloats(
           input_ptr + offset, input_size, quantized_input_ptr_batch + offset,
           &unused_min, &unused_max, &scaling_factors_ptr[b]);
-      scaling_factors_ptr[b] *= filter->params.scale;
+      scaling_factors_ptr[b] *= scale;
     }
+  }
+
+  const int8_t* filter_data = nullptr;
+  std::unique_ptr<int8_t[]> unpacked_filter_data = nullptr;
+  if (filter->type == kTfLiteInt4) {
+    const size_t bytes_unpacked = filter->bytes * 2;
+    unpacked_filter_data = std::make_unique<int8_t[]>(bytes_unpacked);
+    tflite::tensor_utils::UnpackPackedIntToInt8(
+        GetTensorData<int8_t>(filter), GetTensorShape(filter).FlatSize(),
+        /*bit_width=*/4, unpacked_filter_data.get());
+    filter_data = unpacked_filter_data.get();
+  } else {
+    filter_data = GetTensorData<int8_t>(filter);
   }
 
   switch (kernel_type) {
@@ -1121,9 +1320,9 @@ TfLiteStatus EvalHybrid(TfLiteContext* context, TfLiteNode* node,
       if (data->groups == 1) {
         optimized_ops::HybridConv(
             op_params, scaling_factors_ptr, GetTensorShape(input),
-            quantized_input_ptr_batch, GetTensorShape(filter),
-            GetTensorData<int8_t>(filter), GetTensorShape(bias),
-            GetTensorData<float>(bias), GetTensorShape(accum_scratch),
+            quantized_input_ptr_batch, GetTensorShape(filter), filter_data,
+            GetTensorShape(bias), GetTensorData<float>(bias),
+            GetTensorShape(accum_scratch),
             GetTensorData<int32_t>(accum_scratch), GetTensorShape(output),
             GetTensorData<float>(output), GetTensorShape(im2col),
             GetTensorData<int8_t>(im2col),
@@ -1173,7 +1372,8 @@ TfLiteStatus EvalImpl(TfLiteContext* context, TfLiteNode* node) {
   TFLITE_DCHECK_EQ(input_type, input->type);
   switch (input_type) {  // Already know in/outtypes are same.
     case kTfLiteFloat32:
-      if (filter->type == kTfLiteUInt8 || filter->type == kTfLiteInt8) {
+      if (filter->type == kTfLiteUInt8 || filter->type == kTfLiteInt8 ||
+          filter->type == kTfLiteInt4) {
         if (data->is_hybrid_per_channel ||
             // TODO(b/162870360): Fallback to PerChannel implementation
             // before we have grouped hybrid convolution.

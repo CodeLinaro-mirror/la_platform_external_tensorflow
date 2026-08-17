@@ -121,40 +121,45 @@ Status ReadVariableHelper(const OpConverterParams* params,
   TRT_ENSURE(ctx->op_device_context()->stream() != nullptr);
 
   // Copy tensor.
-  const cudaStream_t* stream = CHECK_NOTNULL(
-      reinterpret_cast<const cudaStream_t*>(ctx->op_device_context()
-                                                ->stream()
-                                                ->implementation()
-                                                ->GpuStreamMemberHack()));
-
-  TRT_ENSURE(stream != nullptr);
+  cudaStream_t stream = reinterpret_cast<cudaStream_t>(CHECK_NOTNULL(
+      ctx->op_device_context()->stream()->platform_specific_handle().stream));
 
   auto ret = cudaMemcpyAsync(tensor_flat.data(), rets->at(0).flat<T>().data(),
                              rets->at(0).NumElements() * sizeof(T),
-                             cudaMemcpyDeviceToHost, *stream);
+                             cudaMemcpyDeviceToHost, stream);
   if (ret != 0) {
     return errors::Internal("Could not copy the variable ", attrs.name);
   }
-  cudaStreamSynchronize(*stream);
+  cudaStreamSynchronize(stream);
 
   TF_RETURN_IF_ERROR(
       TfTensorToTrtWeights(tensor, params->weight_store, weights));
 
-  return Status::OK();
+  return OkStatus();
 }
 
 class ConvertVariableV2 : public OpConverterBase<ConvertVariableV2> {
  public:
-  ConvertVariableV2(OpConverterParams* params)
+  ConvertVariableV2(const OpConverterParams* params)
       : OpConverterBase<ConvertVariableV2>(params) {}
 
   static constexpr std::array<InputArgSpec, 0> InputSpec() { return {}; }
 
-  static constexpr std::array<DataType, 2> AllowedDataTypes() {
-    return {DataType::DT_FLOAT, DataType::DT_HALF};
-  }
-
   static constexpr const char* NodeDefDataTypeAttributeName() {
+    /*
+    node {
+      name: "..."
+      op: "VariableV2"
+      ...
+      attr {
+        key: "dtype"
+        value {
+          type: DT_FLOAT
+        }
+      }
+      ...
+    }
+    */
     return "dtype";
   }
 
@@ -191,7 +196,7 @@ class ConvertVariableV2 : public OpConverterBase<ConvertVariableV2> {
     if (params_->validation_only && params_->outputs != nullptr) {
       AddOutput(TRT_TensorOrWeights(weights));
     }
-    return Status::OK();
+    return OkStatus();
   }
 
   Status Validate() {
@@ -219,7 +224,7 @@ class ConvertVariableV2 : public OpConverterBase<ConvertVariableV2> {
     TRT_ShapedWeights weights;
     TF_RETURN_IF_ERROR(ReadVariableHelper<T, false>(params_, attrs_, &weights));
     AddOutput(TRT_TensorOrWeights(weights));
-    return Status::OK();
+    return OkStatus();
   }
 
   Status Convert() {
@@ -247,15 +252,11 @@ REGISTER_DEFAULT_TRT_OP_CONVERTER(MakeConverterFunction<ConvertVariableV2>(),
 
 class ConvertReadVariableOp : public OpConverterBase<ConvertReadVariableOp> {
  public:
-  ConvertReadVariableOp(OpConverterParams* params)
+  ConvertReadVariableOp(const OpConverterParams* params)
       : OpConverterBase<ConvertReadVariableOp>(params) {}
 
   static constexpr std::array<InputArgSpec, 1> InputSpec() {
     return {InputArgSpec::Create("resource", TrtInputArg::kResource)};
-  }
-
-  static constexpr std::array<DataType, 2> AllowedDataTypes() {
-    return {DataType::DT_FLOAT, DataType::DT_HALF};
   }
 
   static constexpr const char* NodeDefDataTypeAttributeName() {
@@ -289,7 +290,7 @@ class ConvertReadVariableOp : public OpConverterBase<ConvertReadVariableOp> {
     if (params_->validation_only && params_->outputs != nullptr) {
       AddOutput(TRT_TensorOrWeights(weights));
     }
-    return Status::OK();
+    return OkStatus();
   }
 
   Status Validate() {
@@ -322,7 +323,7 @@ class ConvertReadVariableOp : public OpConverterBase<ConvertReadVariableOp> {
     TRT_ShapedWeights weights;
     TF_RETURN_IF_ERROR(ReadVariableHelper<T, true>(params_, attrs_, &weights));
     AddOutput(TRT_TensorOrWeights(weights));
-    return Status::OK();
+    return OkStatus();
   }
 
   Status Convert() {

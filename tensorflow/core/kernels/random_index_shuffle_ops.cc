@@ -15,26 +15,27 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
-#include <memory>
+#include <cstdint>
 
+#include "absl/status/status.h"
 #include "absl/strings/str_format.h"
-#include "tensorflow/core/framework/op.h"
+#include "absl/strings/string_view.h"
+#include "tensorflow/core/framework/bounds_check.h"
 #include "tensorflow/core/framework/op_kernel.h"
 #include "tensorflow/core/framework/op_requires.h"
 #include "tensorflow/core/framework/register_types.h"
-#include "tensorflow/core/framework/shape_inference.h"
 #include "tensorflow/core/framework/tensor_shape.h"
-#include "tensorflow/core/framework/tensor_util.h"
+#include "tensorflow/core/framework/types.h"
 #include "tensorflow/core/framework/types.pb.h"
 #include "tensorflow/core/kernels/random_index_shuffle.h"
 #include "tensorflow/core/platform/errors.h"
-#include "tensorflow/core/platform/types.h"
-#include "tensorflow/core/profiler/lib/traceme.h"
+#include "tensorflow/core/platform/status.h"
 #include "tensorflow/core/protobuf/error_codes.pb.h"
 
 namespace tensorflow {
-
 namespace {
+
+constexpr absl::string_view kRounds = "rounds";
 
 template <typename DType>
 std::array<uint32_t, 3> CastSeedFrom(const Tensor& seed_t, const int row) {
@@ -44,8 +45,8 @@ std::array<uint32_t, 3> CastSeedFrom(const Tensor& seed_t, const int row) {
           static_cast<uint32_t>(seed_vals(3 * row + 2))};
 }
 
-Status GetSeed(const Tensor& seed_t, const int row,
-               std::array<uint32_t, 3>* seed) {
+absl::Status GetSeed(const Tensor& seed_t, const int row,
+                     std::array<uint32_t, 3>* seed) {
   if (seed_t.dtype() == DT_INT32) {
     *seed = CastSeedFrom<int32_t>(seed_t, row);
   } else if (seed_t.dtype() == DT_UINT32) {
@@ -55,17 +56,19 @@ Status GetSeed(const Tensor& seed_t, const int row,
   } else if (seed_t.dtype() == DT_UINT64) {
     *seed = CastSeedFrom<uint64_t>(seed_t, row);
   } else {
-    return errors::InvalidArgument("Invalid seed type: ",
-                                   DataTypeString(seed_t.dtype()));
+    return absl::InvalidArgumentError(
+        absl::StrCat("Invalid seed type: ", DataTypeString(seed_t.dtype())));
   }
-  return OkStatus();
+  return absl::OkStatus();
 }
 
 template <typename IntType>
 class RandomIndexShuffleOp : public OpKernel {
  public:
   explicit RandomIndexShuffleOp(OpKernelConstruction* context)
-      : OpKernel(context) {}
+      : OpKernel(context) {
+    OP_REQUIRES_OK(context, context->GetAttr(kRounds, &rounds_));
+  }
 
   void Compute(OpKernelContext* context) override {
     const Tensor& index_t = context->input(0);
@@ -79,15 +82,16 @@ class RandomIndexShuffleOp : public OpKernel {
                  seed_t.NumElements() / 3);
 
     // Check shapes.
-    OP_REQUIRES(context,
-                index_t.dims() == 0 ||
-                    (index_t.dims() == 1 && index_t.dim_size(0) == num_outputs),
-                errors::InvalidArgument("Index bust be a scalar or vector."));
+    OP_REQUIRES(
+        context,
+        index_t.dims() == 0 ||
+            (index_t.dims() == 1 && index_t.dim_size(0) == num_outputs),
+        absl::InvalidArgumentError("Index bust be a scalar or vector."));
     OP_REQUIRES(context,
                 (seed_t.dims() == 1 && seed_t.dim_size(0) == 3) ||
                     (seed_t.dims() == 2 && seed_t.dim_size(0) == num_outputs &&
                      seed_t.dim_size(1) == 3),
-                errors::InvalidArgument(absl::StrFormat(
+                absl::InvalidArgumentError(absl::StrFormat(
                     "Seed must be a vector of size [3] "
                     "or a matrix of size [%d, 3] but got %s.",
                     num_outputs, seed_t.shape().DebugString())));
@@ -95,7 +99,7 @@ class RandomIndexShuffleOp : public OpKernel {
         context,
         max_index_t.dims() == 0 ||
             (max_index_t.dims() == 1 && max_index_t.dim_size(0) == num_outputs),
-        errors::InvalidArgument(
+        absl::InvalidArgumentError(
             absl::StrFormat("Maxval must be a scalar or a vector of "
                             "the same size as index but got %s",
                             max_index_t.shape().DebugString())));
@@ -112,23 +116,38 @@ class RandomIndexShuffleOp : public OpKernel {
     }
 
     for (int64_t i = 0; i < num_outputs; ++i) {
-      const auto index =
-          static_cast<uint64_t>(index_t.dims() ? index_t.vec<IntType>()(i)
-                                               : index_t.scalar<IntType>()());
-      const auto max_index = static_cast<uint64_t>(
+      IntType index_int = internal::SubtleMustCopy(
+          index_t.dims() ? index_t.vec<IntType>()(i)
+                         : index_t.scalar<IntType>()());
+      IntType max_index_int = internal::SubtleMustCopy(
           max_index_t.dims() ? max_index_t.vec<IntType>()(i)
                              : max_index_t.scalar<IntType>()());
+      OP_REQUIRES(context, index_int >= 0,
+                  absl::InvalidArgumentError(absl::StrFormat(
+                      "index must be >= 0 but was %d", index_int)));
+      OP_REQUIRES(context, max_index_int >= 0,
+                  absl::InvalidArgumentError(absl::StrFormat(
+                      "max_index must be >= 0 but was %d", max_index_int)));
+      OP_REQUIRES(context, max_index_int >= index_int,
+                  absl::InvalidArgumentError(
+                      absl::StrFormat("max_index must be >= index, but %d < %d",
+                                      max_index_int, index_int)));
+      const auto index = static_cast<uint64_t>(index_int);
+      const auto max_index = static_cast<uint64_t>(max_index_int);
       std::array<uint32_t, 3> seed;
       OP_REQUIRES_OK(context,
                      GetSeed(seed_t, seed_t.dims() == 1 ? 0 : i, &seed));
       const auto new_index =
-          tensorflow::random::index_shuffle(index, seed, max_index);
+          tensorflow::random::index_shuffle(index, seed, max_index, rounds_);
       new_index_t->flat<IntType>()(i) = static_cast<IntType>(new_index);
     }
   }
 
  private:
-  TF_DISALLOW_COPY_AND_ASSIGN(RandomIndexShuffleOp);
+  int32_t rounds_;  // Number of rounds for the block cipher.
+
+  RandomIndexShuffleOp(const RandomIndexShuffleOp&) = delete;
+  void operator=(const RandomIndexShuffleOp&) = delete;
 };
 
 #define REGISTER(TYPE)                                        \

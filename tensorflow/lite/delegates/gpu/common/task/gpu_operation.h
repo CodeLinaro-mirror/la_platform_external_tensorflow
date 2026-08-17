@@ -29,9 +29,8 @@ limitations under the License.
 #include "tensorflow/lite/delegates/gpu/common/task/buffer_desc.h"
 #include "tensorflow/lite/delegates/gpu/common/task/compiler_options.h"
 #include "tensorflow/lite/delegates/gpu/common/task/gpu_tensor.h"
-#include "tensorflow/lite/delegates/gpu/common/task/serialization_base_generated.h"
 #include "tensorflow/lite/delegates/gpu/common/task/tensor_desc.h"
-#include "tensorflow/lite/delegates/gpu/common/task/texture2d_desc.h"
+#include "tensorflow/lite/delegates/gpu/common/task/tflite_serialization_base_generated.h"
 #include "tensorflow/lite/delegates/gpu/common/task/tuning_type.h"
 #include "tensorflow/lite/delegates/gpu/common/types.h"
 
@@ -95,35 +94,7 @@ class GPUOperation {
 
   absl::Status AddOperation(const GpuInfo& gpu_info, GPUOperation* operation);
 
-  //    input       input
-  //      |           |
-  //    elem0         |
-  //      |    -->  elem
-  //    elem1         |
-  //      |           |
-  //    output      output
-  absl::Status FuseSimpleElemWithSimpleElem(const GpuInfo& gpu_info,
-                                            GPUOperation* operation);
-
-  //      input           input
-  //     /    \             |
-  //  elem0    |            |
-  //     \    /      -->  elem
-  //     elem1              |
-  //       |                |
-  //     output           output
-  absl::Status Fuse2InputElemWithSimpleElemAsFirstInput(
-      const GpuInfo& gpu_info, GPUOperation* operation);
-
-  //      input           input
-  //     /    \             |
-  //    |    elem0          |
-  //     \    /      -->  elem
-  //     elem1              |
-  //       |                |
-  //     output           output
-  absl::Status Fuse2InputElemWithSimpleElemAsSecondInput(
-      const GpuInfo& gpu_info, GPUOperation* operation);
+  int GetElementwiseInputsCount() const { return elementwise_inputs_; }
 
   void SetSrc(GpuSpatialTensor* ptr, int index = 0);
   void SetDst(GpuSpatialTensor* ptr, int index = 0);
@@ -148,12 +119,8 @@ class GPUOperation {
 
   absl::Status AssembleCode(const GpuInfo& gpu_info);
 
-  virtual absl::Status PostCompileCheck(const GpuInfo& gpu_info,
-                                        const KernelInfo& kernel_info) {
-    return absl::OkStatus();
-  }
-
   const OperationDef& GetDefinition() const { return definition_; }
+  CalculationsPrecision GetPrecision() const { return definition_.precision; }
 
   void AddSrcTensor(const std::string& tensor_name,
                     const TensorDescriptor& desc);
@@ -196,6 +163,20 @@ class GPUOperation {
                                          ElementwiseDescriptor&& descriptor,
                                          const BHWC& second_shape);
 
+  friend absl::Status FuseElemWithElemInternal(
+      const GpuInfo& gpu_info, GPUOperation&& elem0, GPUOperation&& elem1,
+      const std::vector<std::pair<std::string, std::string>>& replacements,
+      GPUOperation* result);
+  friend absl::Status FuseSimpleElemWithSimpleElem(const GpuInfo& gpu_info,
+                                                   GPUOperation&& elem0,
+                                                   GPUOperation&& elem1,
+                                                   GPUOperation* result);
+  friend absl::Status Fuse2InputElemWithSimpleElemAsFirstInput(
+      const GpuInfo& gpu_info, GPUOperation&& elem0, GPUOperation&& elem1,
+      GPUOperation* result);
+  friend absl::Status Fuse2InputElemWithSimpleElemAsSecondInput(
+      const GpuInfo& gpu_info, GPUOperation&& elem0, GPUOperation&& elem1,
+      GPUOperation* result);
   friend absl::Status Fuse2InputElemWith2SimpleElem(const GpuInfo& gpu_info,
                                                     GPUOperation&& elem0,
                                                     GPUOperation&& elem1,
@@ -237,6 +218,47 @@ GPUOperation CreateGpuOperation(const OperationDef& definition,
 GPUOperation CreateGpuOperation(const OperationDef& definition,
                                 ElementwiseDescriptor&& descriptor,
                                 const BHWC& second_shape);
+
+absl::Status FuseElemWithElemInternal(
+    const GpuInfo& gpu_info, GPUOperation&& elem0, GPUOperation&& elem1,
+    const std::vector<std::pair<std::string, std::string>>& replacements,
+    GPUOperation* result);
+
+//    input       input
+//      |           |
+//    elem0         |
+//      |    -->  elem
+//    elem1         |
+//      |           |
+//    output      output
+absl::Status FuseSimpleElemWithSimpleElem(const GpuInfo& gpu_info,
+                                          GPUOperation&& elem0,
+                                          GPUOperation&& elem1,
+                                          GPUOperation* result);
+
+//      input           input
+//     /    \             |
+//  elem0    |            |
+//     \    /      -->  elem
+//     elem1              |
+//       |                |
+//     output           output
+absl::Status Fuse2InputElemWithSimpleElemAsFirstInput(const GpuInfo& gpu_info,
+                                                      GPUOperation&& elem0,
+                                                      GPUOperation&& elem1,
+                                                      GPUOperation* result);
+
+//      input           input
+//     /    \             |
+//    |    elem0          |
+//     \    /      -->  elem
+//     elem1              |
+//       |                |
+//     output           output
+absl::Status Fuse2InputElemWithSimpleElemAsSecondInput(const GpuInfo& gpu_info,
+                                                       GPUOperation&& elem0,
+                                                       GPUOperation&& elem1,
+                                                       GPUOperation* result);
 
 //      input           input
 //     /    \             |

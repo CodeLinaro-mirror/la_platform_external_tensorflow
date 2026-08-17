@@ -14,20 +14,26 @@ limitations under the License.
 ==============================================================================*/
 
 #include <algorithm>
-#include <cmath>
 #include <string>
 #include <tuple>
+#include <vector>
 
+#include "absl/algorithm/container.h"
 #include "absl/container/btree_set.h"
 #include "absl/container/flat_hash_set.h"
+#include "absl/status/status.h"
+#include "absl/strings/match.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
+#include "absl/strings/string_view.h"
+#include "absl/types/optional.h"
 #include "tensorflow/cc/framework/grad_op_registry.h"
 #include "tensorflow/cc/framework/gradients.h"
 #include "tensorflow/cc/gradients/grad_helper.h"
 #include "tensorflow/cc/ops/array_ops_internal.h"
 #include "tensorflow/cc/ops/math_ops_internal.h"
 #include "tensorflow/cc/ops/standard_ops.h"
+#include "tensorflow/core/framework/types.pb.h"
 
 namespace tensorflow {
 namespace ops {
@@ -146,7 +152,7 @@ std::tuple<std::string, Output, Output> EinsumGetReducedSubscripts(
     auto axis = EinsumGetAxisFromLabel(subscripts, s);
     if (!axis.has_value()) {
       // Should never happen.
-      scope.UpdateStatus(errors::Internal(
+      scope.UpdateStatus(absl::InternalError(
           absl::StrCat("Missing axis", absl::string_view(&s, 1))));
     } else {
       reduced_axes.push_back(*axis);
@@ -356,11 +362,11 @@ Output EinsumGradWrt(const Scope& scope, Output output_grad,
                                  input_shape, reduced_label_set);
 }
 
-Status EinsumGrad(const Scope& scope, const Operation& op,
-                  const std::vector<Output>& grad_inputs,
-                  std::vector<Output>* grad_outputs) {
+absl::Status EinsumGrad(const Scope& scope, const Operation& op,
+                        const std::vector<Output>& grad_inputs,
+                        std::vector<Output>* grad_outputs) {
   if (grad_inputs.size() != 1) {
-    return errors::InvalidArgument("Expect 1 grad input.");
+    return absl::InvalidArgumentError("Expect 1 grad input.");
   }
   const Output& grad = grad_inputs[0];
 
@@ -369,7 +375,7 @@ Status EinsumGrad(const Scope& scope, const Operation& op,
   std::vector<absl::string_view> equation_split =
       absl::StrSplit(equation, "->");
   if (equation_split.size() != 2) {
-    return errors::InvalidArgument("Equation must contain a single ->");
+    return absl::InvalidArgumentError("Equation must contain a single ->");
   }
 
   const absl::string_view input_subs = equation_split[0];
@@ -403,7 +409,7 @@ Status EinsumGrad(const Scope& scope, const Operation& op,
 
   std::vector<absl::string_view> subs = absl::StrSplit(input_subs, ',');
   if (subs.size() != 2) {
-    return errors::InvalidArgument("Only 2 inputs are supported");
+    return absl::InvalidArgumentError("Only 2 inputs are supported");
   }
   std::string x_subs(subs[0]);
   std::string y_subs(subs[1]);

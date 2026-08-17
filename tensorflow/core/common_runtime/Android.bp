@@ -28,6 +28,7 @@ filegroup {
     ],
     exclude_srcs: [
         "**/*test.*",
+        "**/*fuzz*.cc",
         "**/*testutil*",
         "**/*testlib*",
         "**/*main.cc",
@@ -36,5 +37,6 @@ filegroup {
         "eager/remote_*",
         // dynamic_cast usage in pluggable_device requires set "rtti: true".
         "pluggable_device/*.cc",
+        "next_pluggable_device/**/*.cc",
     ],
 }

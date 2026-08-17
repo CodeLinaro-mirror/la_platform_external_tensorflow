@@ -13,36 +13,45 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <map>
+#include <memory>
 #include <string>
 #include <utility>
 
+#include "absl/strings/str_cat.h"
+#include "absl/types/span.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"  // from @llvm-project
 #include "mlir/IR/Attributes.h"  // from @llvm-project
 #include "mlir/IR/Builders.h"  // from @llvm-project
 #include "mlir/IR/BuiltinOps.h"  // from @llvm-project
 #include "mlir/IR/BuiltinTypes.h"  // from @llvm-project
+#include "mlir/IR/MLIRContext.h"  // from @llvm-project
 #include "mlir/IR/OpDefinition.h"  // from @llvm-project
 #include "mlir/IR/Operation.h"  // from @llvm-project
+#include "mlir/IR/SymbolTable.h"  // from @llvm-project
 #include "mlir/IR/Value.h"  // from @llvm-project
 #include "mlir/Pass/Pass.h"  // from @llvm-project
-#include "mlir/Pass/PassManager.h"  // from @llvm-project
+#include "mlir/Support/LLVM.h"  // from @llvm-project
 #include "mlir/Support/LogicalResult.h"  // from @llvm-project
-#include "mlir/Transforms/Passes.h"  // from @llvm-project
 #include "tensorflow/compiler/mlir/tensorflow/ir/tf_device.h"
 #include "tensorflow/compiler/mlir/tensorflow/ir/tf_ops.h"
+#include "tensorflow/compiler/mlir/tensorflow/ir/tf_remaining_ops.h"
 #include "tensorflow/dtensor/cc/tensor_layout.h"
 #include "tensorflow/dtensor/mlir/device_utils.h"
-#include "tensorflow/dtensor/mlir/dtensor_mlir_passes.h"
-#include "tensorflow/dtensor/mlir/dtensor_mlir_passes_classes.h"
 #include "tensorflow/dtensor/mlir/layout_parsing.h"
 #include "tensorflow/dtensor/mlir/spmd_expander_common.h"
 #include "tensorflow/dtensor/mlir/value_utils.h"
 
 namespace tensorflow {
 namespace dtensor {
+
 namespace {
+#define GEN_PASS_DEF_DTENSORMOVECOMPILATIONTOHOST
+#include "tensorflow/dtensor/mlir/dtensor_passes.h.inc"
 
 // Prefix for send/recv key used for transferring compilation program key.
 constexpr char kSendRecvKeyPrefix[] = "compilation_send_recv_key_";
@@ -90,7 +99,7 @@ mlir::LogicalResult CreateSendRecvOpsToTransferProgramKey(
     mlir::tf_device::LaunchOp compile_op_launch, int* num_send_recv,
     mlir::Value* program_key_output) {
   mlir::OpBuilder builder(module.getContext());
-  mlir::Value compilation_key = *compile_op.program().begin();
+  mlir::Value compilation_key = *compile_op.getProgram().begin();
   absl::Span<const std::string> local_devices = mesh.local_devices();
 
   // Create tensor name mapping for each send/recv pair.
@@ -108,11 +117,11 @@ mlir::LogicalResult CreateSendRecvOpsToTransferProgramKey(
   builder.setInsertionPointAfter(compile_op);
   for (int i = 0; i < num_tpu_devices; ++i) {
     const std::string& tensor_name = device_key_map[i];
-    auto send = builder.create<mlir::TF::_HostSendOp>(
-        compile_op->getLoc(), compilation_key, tensor_name,
-        compile_op_launch.device(),
+    auto send = mlir::TF::_HostSendOp::create(
+        builder, compile_op->getLoc(), compilation_key, tensor_name,
+        compile_op_launch.getDevice(),
         /*send_device_incarnation=*/0, local_devices[i]);
-    send->setAttr("device", compile_op_launch.deviceAttr());
+    send->setAttr("device", compile_op_launch.getDeviceAttr());
   }
 
   // Create Recv ops to receive program key from host to each xla device
@@ -139,15 +148,15 @@ mlir::LogicalResult CreateSendRecvOpsToTransferProgramKey(
 
     mlir::Block* fn_block = recv_select_fn.addEntryBlock();
     mlir::OpBuilder fn_builder = mlir::OpBuilder::atBlockEnd(fn_block);
-    auto recv = fn_builder.create<mlir::TF::_HostRecvOp>(
-        compile_op->getLoc(),
-        compilation_key.getType().cast<mlir::TensorType>(), device_key_map[i],
-        compile_op_launch.device(), /*send_device_incarnation=*/0,
-        local_devices[i]);
+    auto recv = mlir::TF::_HostRecvOp::create(
+        fn_builder, compile_op->getLoc(),
+        mlir::cast<mlir::TensorType>(compilation_key.getType()),
+        device_key_map[i], compile_op_launch.getDevice(),
+        /*send_device_incarnation=*/0, local_devices[i]);
     recv->setAttr("device", builder.getStringAttr(local_devices[i]));
 
-    fn_builder.create<mlir::func::ReturnOp>(recv_select_fn.getLoc(),
-                                            recv.tensor());
+    mlir::func::ReturnOp::create(fn_builder, recv_select_fn.getLoc(),
+                                 recv.getTensor());
 
     compilation_key_functions.emplace_back(recv_select_fn);
   }
@@ -163,8 +172,8 @@ mlir::LogicalResult CreateSendRecvOpsToTransferProgramKey(
     symbols.push_back(mlir::SymbolRefAttr::get(func));
 
   // Create a TF::Case op that selects `values` based on `id`.
-  auto program_key = builder.create<mlir::TF::CaseOp>(
-      compile_op.getLoc(),
+  auto program_key = mlir::TF::CaseOp::create(
+      builder, compile_op.getLoc(),
       /*output=*/llvm::SmallVector<mlir::Type, 4>{compilation_key.getType()},
       /*branch_index=*/*device_id,
       /*input=*/llvm::ArrayRef<mlir::Value>{},
@@ -208,7 +217,7 @@ mlir::LogicalResult SendRecvCompilationKey(
 
 mlir::LogicalResult HandleCompilationOps(
     const llvm::SmallVectorImpl<
-        mlir::TF::_TPUCompileMlirPlaceholderProgramKeyOp>& compilation_key_ops,
+        mlir::TF::_XlaCompileMlirPlaceholderProgramKeyOp>& compilation_key_ops,
     std::map<Mesh, mlir::TF::StatefulPartitionedCallOp>& computation_map,
     mlir::ModuleOp module, int* num_send_recv) {
   // Identity XLA function and corresponding CPU functions to move compilation.
@@ -230,7 +239,7 @@ mlir::LogicalResult HandleCompilationOps(
     if (!host_function) {
       host_function = parent_function;
       auto mesh_it = llvm::find_if(computation_map, [&](auto& it) {
-        return it.second.f() == host_function.getSymName();
+        return it.second.getF() == host_function.getSymName();
       });
       if (mesh_it == computation_map.end())
         return compilation_key.emitOpError(
@@ -277,37 +286,37 @@ mlir::LogicalResult HandleCompilationOps(
     if (!device_ordinal_host.ok())
       return compile_op.emitOpError(
           llvm::formatv("error while creating TPU compilation logic. {0}",
-                        device_ordinal_host.status().error_message()));
+                        device_ordinal_host.status().message()));
 
-    mlir::Value predicate_host = builder.create<mlir::TF::EqualOp>(
-        compile_op.getLoc(), *device_ordinal_host,
+    mlir::Value predicate_host = mlir::TF::EqualOp::create(
+        builder, compile_op.getLoc(), *device_ordinal_host,
         CreateIntScalarConst(0, builder, compile_op.getLoc()),
         /*incompatible_shape_error=*/builder.getBoolAttr(true));
 
     // If op here contains send/recv and TPUCompile op that should not be pruned
     // away. Therefore, we explicitly set the op to be stateful.
-    auto if_host = builder.create<mlir::TF::IfRegionOp>(
-        compile_op.getLoc(), llvm::SmallVector<mlir::Type, 4>{}, predicate_host,
+    auto if_host = mlir::TF::IfRegionOp::create(
+        builder, compile_op.getLoc(), llvm::SmallVector<mlir::Type, 4>{},
+        predicate_host,
         /*is_stateless=*/builder.getBoolAttr(false),
         GetUniqueControlflowFnName("compilation_host_then", builder),
         GetUniqueControlflowFnName("compilation_host_else", builder));
 
     // Create empty else branch region.
-    auto& host_else_branch = if_host.else_branch();
+    auto& host_else_branch = if_host.getElseBranch();
     host_else_branch.push_back(new mlir::Block);
     builder.setInsertionPointToEnd(&host_else_branch.front());
-    builder.create<mlir::TF::YieldOp>(
-        compile_op.getLoc(),
-        /*operands=*/llvm::ArrayRef<mlir::Value>{});
+    mlir::TF::YieldOp::create(builder, compile_op.getLoc(),
+                              /*operands=*/llvm::ArrayRef<mlir::Value>{});
 
     // Create then branch region with logic to compile TPU program and send
     // program key to all TPU devices.
-    auto& host_then_branch = if_host.then_branch();
+    auto& host_then_branch = if_host.getThenBranch();
     host_then_branch.push_back(new mlir::Block);
     builder.setInsertionPointToEnd(&host_then_branch.front());
-    auto yield = builder.create<mlir::TF::YieldOp>(
-        compile_op.getLoc(),
-        /*operands=*/llvm::ArrayRef<mlir::Value>{});
+    auto yield =
+        mlir::TF::YieldOp::create(builder, compile_op.getLoc(),
+                                  /*operands=*/llvm::ArrayRef<mlir::Value>{});
     compilation_move_before = yield;
 
     builder.setInsertionPointAfter(if_host);
@@ -361,15 +370,16 @@ mlir::LogicalResult HandleCompilationOps(
 // and add necessary send/recv ops to transfer TPU program key to TPU device
 // computation.
 struct DTensorMoveCompilationToHost
-    : public DTensorMoveCompilationToHostBase<DTensorMoveCompilationToHost> {
+    : public impl::DTensorMoveCompilationToHostBase<
+          DTensorMoveCompilationToHost> {
   void runOnOperation() override {
     mlir::MLIRContext& context = getContext();
     mlir::OpBuilder builder(&context);
     auto module = getOperation();
 
-    llvm::SmallVector<mlir::TF::_TPUCompileMlirPlaceholderProgramKeyOp, 4>
+    llvm::SmallVector<mlir::TF::_XlaCompileMlirPlaceholderProgramKeyOp, 4>
         compilation_key_ops;
-    module.walk([&](mlir::TF::_TPUCompileMlirPlaceholderProgramKeyOp op) {
+    module.walk([&](mlir::TF::_XlaCompileMlirPlaceholderProgramKeyOp op) {
       compilation_key_ops.emplace_back(op);
     });
 

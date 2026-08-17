@@ -15,6 +15,7 @@ limitations under the License.
 
 #include "tensorflow/core/distributed_runtime/eager/eager_service_impl.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -23,6 +24,8 @@ limitations under the License.
 #include <variant>
 #include <vector>
 
+#include "absl/status/status.h"
+#include "absl/synchronization/notification.h"
 #include "absl/types/optional.h"
 #include "absl/types/variant.h"
 #include "tensorflow/c/tf_tensor.h"
@@ -36,6 +39,7 @@ limitations under the License.
 #include "tensorflow/core/distributed_runtime/test_utils.h"
 #include "tensorflow/core/distributed_runtime/worker_env.h"
 #include "tensorflow/core/framework/attr_value.pb.h"
+#include "tensorflow/core/framework/op.h"
 #include "tensorflow/core/lib/core/status_test_util.h"
 #include "tensorflow/core/platform/errors.h"
 #include "tensorflow/core/platform/logging.h"
@@ -51,17 +55,17 @@ namespace {
 
 class TestEagerServiceImpl : public EagerServiceImpl {
  public:
-  explicit TestEagerServiceImpl(const WorkerEnv* env) : EagerServiceImpl(env) {}
-  Status GetEagerContext(const uint64 context_id, EagerContext** ctx) {
+  explicit TestEagerServiceImpl(WorkerEnv* env) : EagerServiceImpl(env) {}
+  absl::Status GetEagerContext(const uint64_t context_id, EagerContext** ctx) {
     ServerContext* context = nullptr;
     TF_RETURN_IF_ERROR(GetServerContext(context_id, &context));
     core::ScopedUnref context_unref(context);
     *ctx = context->Context();
-    return OkStatus();
+    return absl::OkStatus();
   }
-  Status GetTensorHandle(const uint64 context_id,
-                         const RemoteTensorHandleInternal& remote_handle,
-                         tensorflow::TensorHandle** handle) {
+  absl::Status GetTensorHandle(const uint64_t context_id,
+                               const RemoteTensorHandleInternal& remote_handle,
+                               tensorflow::TensorHandle** handle) {
     ServerContext* context = nullptr;
     TF_RETURN_IF_ERROR(GetServerContext(context_id, &context));
     core::ScopedUnref context_unref(context);
@@ -92,6 +96,17 @@ class FakeEagerClient : public EagerClient {
   CLIENT_METHOD(CloseContext);
 #undef CLIENT_METHOD
 
+#define CLIENT_METHOD_WITH_TIMEOUT_AND_RETRIES(method)                   \
+  void method##Async(const method##Request* request,                     \
+                     method##Response* response, StatusCallback done,    \
+                     int64_t init_timeout_in_ms, int retries) override { \
+    done(impl_->method(request, response));                              \
+  }
+
+  CLIENT_METHOD_WITH_TIMEOUT_AND_RETRIES(CreateContext);
+
+#undef CLIENT_METHOD_WITH_TIMEOUT_AND_RETRIES
+
   void EnqueueAsync(CallOptions* call_opts, const EnqueueRequest* request,
                     EnqueueResponse* response, StatusCallback done) override {
     done(impl_->Enqueue(call_opts, request, response));
@@ -121,11 +136,11 @@ class FakeEagerClient : public EagerClient {
 class DummyEagerClientCache : public EagerClientCache {
  public:
   DummyEagerClientCache() : client_(new FakeEagerClient) {}
-  Status GetClient(const string& target,
-                   core::RefCountPtr<EagerClient>* client) override {
+  absl::Status GetClient(const std::string& target,
+                         core::RefCountPtr<EagerClient>* client) override {
     client->reset(client_.get());
     client_->Ref();
-    return OkStatus();
+    return absl::OkStatus();
   }
 
  private:
@@ -133,13 +148,13 @@ class DummyEagerClientCache : public EagerClientCache {
 };
 
 class FakeCache : public TestWorkerCache {
-  Status GetEagerClientCache(
+  absl::Status GetEagerClientCache(
       std::unique_ptr<eager::EagerClientCache>* eager_client_cache) override {
     *eager_client_cache = std::make_unique<DummyEagerClientCache>();
-    return OkStatus();
+    return absl::OkStatus();
   }
 
-  void ListWorkers(std::vector<string>* workers) const override {
+  void ListWorkers(std::vector<std::string>* workers) const override {
     workers->push_back("/job:localhost/replica:0/task:0");
   }
 };
@@ -154,8 +169,9 @@ class EagerServiceImplTest : public ::testing::Test {
             [](const ServerDef& server_def,
                WorkerCacheInterface** worker_cache) {
               *worker_cache = new FakeCache;
-              return OkStatus();
-            })) {
+              return absl::OkStatus();
+            },
+            /*coordination_handler=*/nullptr)) {
     worker_env_.env = Env::Default();
 
     worker_env_.rendezvous_mgr = &rendezvous_mgr_;
@@ -163,7 +179,6 @@ class EagerServiceImplTest : public ::testing::Test {
 
     device_mgr_ = std::make_unique<StaticDeviceMgr>(
         DeviceFactory::NewDevice("CPU", {}, "/job:localhost/replica:0/task:0"));
-    worker_env_.local_devices = device_mgr_->ListDevices();
     worker_env_.device_mgr = device_mgr_.get();
   }
 
@@ -171,7 +186,7 @@ class EagerServiceImplTest : public ::testing::Test {
   WorkerEnv worker_env_;
   tensorflow::RpcRendezvousMgr rendezvous_mgr_;
   std::unique_ptr<SessionMgr> session_mgr_;
-  std::unique_ptr<DeviceMgr> device_mgr_;
+  std::unique_ptr<DynamicDeviceMgr> device_mgr_;
 };
 
 void SetTensorProto(TensorProto* tensor_proto) {
@@ -187,10 +202,11 @@ void SetTensorProto(TensorProto* tensor_proto) {
 }
 
 void BuildOperation(
-    Operation* operation, int64_t id, const string& name,
-    const std::vector<std::variant<TensorProto, std::pair<int64_t, int32>>>&
+    Operation* operation, int64_t id, const std::string& name,
+    const std::vector<std::variant<TensorProto, std::pair<int64_t, int32_t>>>&
         inputs,
-    const std::unordered_map<string, AttrValue>& attrs, const string& device) {
+    const std::unordered_map<std::string, AttrValue>& attrs,
+    const std::string& device) {
   operation->set_id(id);
   operation->set_name(name);
   operation->set_device(device);
@@ -201,7 +217,7 @@ void BuildOperation(
           std::get<TensorProto>(input);
     } else {
       const auto& tensor_handle_pair =
-          std::get<std::pair<int64_t, int32>>(input);
+          std::get<std::pair<int64_t, int32_t>>(input);
       auto* input = operation->add_op_inputs()->mutable_remote_handle();
       input->set_op_id(tensor_handle_pair.first);
       input->set_output_num(tensor_handle_pair.second);
@@ -216,21 +232,22 @@ void BuildOperation(
 }
 
 void AddOperationToEnqueueRequest(
-    int64_t id, const string& name,
-    const std::vector<std::variant<TensorProto, std::pair<int64_t, int32>>>&
+    int64_t id, const std::string& name,
+    const std::vector<std::variant<TensorProto, std::pair<int64_t, int32_t>>>&
         inputs,
-    const std::unordered_map<string, AttrValue>& attrs, const string& device,
-    EnqueueRequest* request) {
+    const std::unordered_map<std::string, AttrValue>& attrs,
+    const std::string& device, EnqueueRequest* request) {
   auto* operation = request->add_queue()->mutable_operation();
   BuildOperation(operation, id, name, inputs, attrs, device);
 }
 
 void AddOperationToRunComponentFunctionRequest(
-    int64_t id, const string& name,
-    const std::vector<std::variant<TensorProto, std::pair<int64_t, int32>>>&
+    int64_t id, const std::string& name,
+    const std::vector<std::variant<TensorProto, std::pair<int64_t, int32_t>>>&
         inputs,
-    const std::unordered_map<string, AttrValue>& attrs, const string& device,
-    const int output_num, RunComponentFunctionRequest* request) {
+    const std::unordered_map<std::string, AttrValue>& attrs,
+    const std::string& device, const int output_num,
+    RunComponentFunctionRequest* request) {
   auto* operation = request->mutable_operation();
   operation->set_is_function(true);
   operation->set_is_component_function(true);
@@ -284,6 +301,46 @@ tensorflow::FunctionDef MatMulFunction() {
       "        key: 'transpose_a'"
       "        value {"
       "          b: false"
+      "        }"
+      "      }"
+      "    }"
+      "    ret {"
+      "      key: 'm'"
+      "      value: 'matmul:product'"
+      "    }",
+      &def));
+  return def;
+}
+
+tensorflow::FunctionDef MatMulTransposeFunction() {
+  tensorflow::FunctionDef def;
+  CHECK(tensorflow::protobuf::TextFormat::ParseFromString(
+      "    signature {"
+      "      name: 'MatMulFunction'"
+      "      input_arg {"
+      "        name: 'a'"
+      "        type: DT_FLOAT"
+      "      }"
+      "      output_arg {"
+      "        name: 'm'"
+      "        type: DT_FLOAT"
+      "      }"
+      "    }"
+      "    node_def {"
+      "      name: 'matmul'"
+      "      op: 'MatMul'"
+      "      input: 'a'"
+      "      input: 'a'"
+      "      attr {"
+      "        key: 'T'"
+      "        value {"
+      "          type: DT_FLOAT"
+      "        }"
+      "      }"
+      "      attr {"
+      "        key: 'transpose_a'"
+      "        value {"
+      "          b: true"
       "        }"
       "      }"
       "    }"
@@ -395,7 +452,7 @@ tensorflow::FunctionDef SingleRecvNodeFunction() {
 TEST_F(EagerServiceImplTest, BasicTest) {
   TestEagerServiceImpl eager_service_impl(&worker_env_);
 
-  uint64 context_id = random::New64();
+  uint64_t context_id = random::New64();
 
   CreateContextRequest request;
   request.mutable_server_def()->set_job_name("localhost");
@@ -409,7 +466,7 @@ TEST_F(EagerServiceImplTest, BasicTest) {
   remote_enqueue_request.set_context_id(context_id);
   EnqueueResponse remote_enqueue_response;
 
-  std::unordered_map<string, AttrValue> const_attrs;
+  std::unordered_map<std::string, AttrValue> const_attrs;
   AttrValue val;
   val.set_type(tensorflow::DataType::DT_FLOAT);
   const_attrs.insert({"dtype", val});
@@ -421,7 +478,7 @@ TEST_F(EagerServiceImplTest, BasicTest) {
                                "/job:localhost/replica:0/task:0/device:CPU:0",
                                &remote_enqueue_request);
 
-  std::unordered_map<string, AttrValue> attrs;
+  std::unordered_map<std::string, AttrValue> attrs;
   val.Clear();
   val.set_type(tensorflow::DataType::DT_FLOAT);
   attrs.insert({"T", val});
@@ -474,12 +531,12 @@ class EagerServiceImplFunctionTest : public EagerServiceImplTest {
 
   // Creates a context and attempts to execute a function.
   void TestFunction(const RegisterFunctionOp& register_op,
-                    const string& function_name,
+                    const std::string& function_name,
                     const bool local_inputs = false,
                     const bool test_cancel = false) {
     TestEagerServiceImpl eager_service_impl(&worker_env_);
 
-    uint64 context_id = random::New64();
+    uint64_t context_id = random::New64();
 
     CreateContextRequest request;
     request.mutable_server_def()->set_job_name("localhost");
@@ -506,12 +563,12 @@ class EagerServiceImplFunctionTest : public EagerServiceImplTest {
       SetTensorProto(&tensor_proto);
       AddOperationToEnqueueRequest(
           2, function_name, {tensor_proto},
-          std::unordered_map<string, AttrValue>(),
+          std::unordered_map<std::string, AttrValue>(),
           "/job:localhost/replica:0/task:0/device:CPU:0",
           &remote_enqueue_request);
 
     } else {
-      std::unordered_map<string, AttrValue> const_attrs;
+      std::unordered_map<std::string, AttrValue> const_attrs;
       AttrValue val;
       val.set_type(tensorflow::DataType::DT_FLOAT);
       const_attrs.insert({"dtype", val});
@@ -526,14 +583,14 @@ class EagerServiceImplFunctionTest : public EagerServiceImplTest {
           &remote_enqueue_request);
       AddOperationToEnqueueRequest(
           2, function_name, {std::make_pair(1, 0)},
-          std::unordered_map<string, AttrValue>(),
+          std::unordered_map<std::string, AttrValue>(),
           "/job:localhost/replica:0/task:0/device:CPU:0",
           &remote_enqueue_request);
     }
 
     CallOptions call_opts;
-    Status status;
-    Notification n;
+    absl::Status status;
+    absl::Notification n;
     Env::Default()->SchedClosure([&] {
       status = eager_service_impl.Enqueue(&call_opts, &remote_enqueue_request,
                                           &remote_enqueue_response);
@@ -545,7 +602,7 @@ class EagerServiceImplFunctionTest : public EagerServiceImplTest {
       Env::Default()->SleepForMicroseconds(500000);
       call_opts.StartCancel();
       n.WaitForNotification();
-      EXPECT_TRUE(errors::IsCancelled(status)) << status.error_message();
+      EXPECT_TRUE(absl::IsCancelled(status)) << status.message();
     } else {
       n.WaitForNotification();
       TF_ASSERT_OK(status);
@@ -574,10 +631,10 @@ class EagerServiceImplFunctionTest : public EagerServiceImplTest {
 
   // Creates a context and attempts to execute a component function.
   void TestComponentFunction(const RegisterFunctionOp& register_op,
-                             const string& function_name,
+                             const std::string& function_name,
                              const bool test_cancel) {
     TestEagerServiceImpl eager_service_impl(&worker_env_);
-    uint64 context_id = random::New64();
+    uint64_t context_id = random::New64();
 
     // Create context.
     CreateContextRequest request;
@@ -600,7 +657,7 @@ class EagerServiceImplFunctionTest : public EagerServiceImplTest {
     remote_enqueue_request.set_context_id(context_id);
     EnqueueResponse remote_enqueue_response;
 
-    std::unordered_map<string, AttrValue> const_attrs;
+    std::unordered_map<std::string, AttrValue> const_attrs;
     AttrValue val;
     val.set_type(tensorflow::DataType::DT_FLOAT);
     const_attrs.insert({"dtype", val});
@@ -620,25 +677,25 @@ class EagerServiceImplFunctionTest : public EagerServiceImplTest {
     const int output_num = 5;
     AddOperationToRunComponentFunctionRequest(
         2, function_name, {std::make_pair(1, 0)},
-        std::unordered_map<string, AttrValue>(),
+        std::unordered_map<std::string, AttrValue>(),
         "/job:localhost/replica:0/task:0/device:CPU:0", output_num,
         &run_comp_func_request);
 
     CallOptions call_opts;
-    Notification n;
-    Status status;
-    eager_service_impl.RunComponentFunction(&call_opts, &run_comp_func_request,
-                                            &run_comp_func_response,
-                                            [&status, &n](const Status& s) {
-                                              status.Update(s);
-                                              n.Notify();
-                                            });
+    absl::Notification n;
+    absl::Status status;
+    eager_service_impl.RunComponentFunction(
+        &call_opts, &run_comp_func_request, &run_comp_func_response,
+        [&status, &n](const absl::Status& s) {
+          status.Update(s);
+          n.Notify();
+        });
     if (test_cancel) {
       call_opts.StartCancel();
     }
     n.WaitForNotification();
     if (test_cancel) {
-      EXPECT_TRUE(errors::IsCancelled(status)) << status.error_message();
+      EXPECT_TRUE(absl::IsCancelled(status)) << status.message();
     } else {
       TF_ASSERT_OK(status);
       // Retrieve the output.
@@ -696,13 +753,176 @@ TEST_F(EagerServiceImplFunctionTest, FunctionCancellationTest) {
 TEST_F(EagerServiceImplFunctionTest, ComponentFunctionTest) {
   RegisterFunctionOp register_op;
   *register_op.mutable_function_def() = MatMulFunction();
+  register_op.set_is_component_function(true);
   TestComponentFunction(register_op, "MatMulFunction", false);
 }
 
 TEST_F(EagerServiceImplFunctionTest, ComponentFunctionCancellationTest) {
   RegisterFunctionOp register_op;
   *register_op.mutable_function_def() = SingleRecvNodeFunction();
+  register_op.set_is_component_function(true);
   TestComponentFunction(register_op, "SingleRecvNodeFunction", true);
+}
+
+TEST_F(EagerServiceImplFunctionTest, ComponentNestedFunctionTest) {
+  RegisterFunctionOp register_op;
+  *register_op.mutable_function_def() = MatMulNestedFunction();
+  *register_op.mutable_library()->add_function() = MatMulFunction();
+  register_op.set_is_component_function(true);
+  TestComponentFunction(register_op, "MatMulNestedFunction", false);
+}
+
+TEST_F(EagerServiceImplFunctionTest, ComponentNestedFunctionWithNameClashTest) {
+  TestEagerServiceImpl eager_service_impl(&worker_env_);
+  uint64_t context_id = random::New64();
+
+  // Create context.
+  CreateContextRequest request;
+  request.mutable_server_def()->set_job_name("localhost");
+  request.mutable_server_def()->set_task_index(0);
+  request.set_context_id(context_id);
+  CreateContextResponse response;
+  TF_ASSERT_OK(eager_service_impl.CreateContext(&request, &response));
+
+  // Register first function.
+  {
+    EnqueueRequest enqueue_request;
+    enqueue_request.set_context_id(context_id);
+    RegisterFunctionOp* register_op =
+        enqueue_request.add_queue()->mutable_register_function();
+    *register_op->mutable_function_def() = MatMulNestedFunction();
+    *register_op->mutable_library()->add_function() = MatMulFunction();
+    register_op->set_is_component_function(true);
+    EnqueueResponse enqueue_response;
+    TF_ASSERT_OK(eager_service_impl.Enqueue(nullptr, &enqueue_request,
+                                            &enqueue_response));
+  }
+
+  // Register second function.
+  // In the second registration, the library contains a function named
+  // "MatMulFunction" but a different body.
+  {
+    EnqueueRequest enqueue_request;
+    enqueue_request.set_context_id(context_id);
+    RegisterFunctionOp* register_op =
+        enqueue_request.add_queue()->mutable_register_function();
+
+    *register_op->mutable_function_def() = MatMulNestedFunction();
+    register_op->mutable_function_def()->mutable_signature()->set_name(
+        "MatMulNestedTransposeFunction");
+    *register_op->mutable_library()->add_function() = MatMulTransposeFunction();
+    register_op->set_is_component_function(true);
+    EnqueueResponse enqueue_response;
+    TF_ASSERT_OK(eager_service_impl.Enqueue(nullptr, &enqueue_request,
+                                            &enqueue_response));
+  }
+
+  // First run an op to generate input for the functions.
+  EnqueueRequest remote_enqueue_request;
+  remote_enqueue_request.set_context_id(context_id);
+  EnqueueResponse remote_enqueue_response;
+
+  std::unordered_map<std::string, AttrValue> const_attrs;
+  AttrValue val;
+  val.set_type(tensorflow::DataType::DT_FLOAT);
+  const_attrs.insert({"dtype", val});
+  val.Clear();
+  SetTensorProto(val.mutable_tensor());
+  const_attrs.insert({"value", val});
+  AddOperationToEnqueueRequest(1, "Const", {}, const_attrs,
+                               "/job:localhost/replica:0/task:0/device:CPU:0",
+                               &remote_enqueue_request);
+  TF_ASSERT_OK(eager_service_impl.Enqueue(nullptr, &remote_enqueue_request,
+                                          &remote_enqueue_response));
+
+  {
+    // Run first function with input from the previous op.
+    RunComponentFunctionRequest run_comp_func_request;
+    run_comp_func_request.set_context_id(context_id);
+    RunComponentFunctionResponse run_comp_func_response;
+    const int output_num = 5;
+    AddOperationToRunComponentFunctionRequest(
+        2, "MatMulNestedFunction", {std::make_pair(1, 0)},
+        std::unordered_map<std::string, AttrValue>(),
+        "/job:localhost/replica:0/task:0/device:CPU:0", output_num,
+        &run_comp_func_request);
+
+    CallOptions call_opts;
+    absl::Notification n;
+    absl::Status status;
+    eager_service_impl.RunComponentFunction(
+        &call_opts, &run_comp_func_request, &run_comp_func_response,
+        [&status, &n](const absl::Status& s) {
+          status.Update(s);
+          n.Notify();
+        });
+    n.WaitForNotification();
+
+    TF_ASSERT_OK(status);
+    // Retrieve the output.
+    const tensorflow::Tensor* t = nullptr;
+    tensorflow::TensorHandle* tensor_handle;
+    TF_ASSERT_OK(eager_service_impl.GetTensorHandle(
+        context_id, RemoteTensorHandleInternal(2, output_num), &tensor_handle));
+    TF_ASSERT_OK(tensor_handle->Tensor(&t));
+
+    auto actual = t->flat<float>();
+    EXPECT_EQ(4, actual.size());
+
+    EXPECT_EQ(7, actual(0));
+    EXPECT_EQ(10, actual(1));
+    EXPECT_EQ(15, actual(2));
+    EXPECT_EQ(22, actual(3));
+  }
+
+  {
+    // Run second function with input from the constant op. The result should
+    // be different, because we are using the transposed implementation of
+    // MatMulFunction in the second function's library.
+    RunComponentFunctionRequest run_comp_func_request;
+    run_comp_func_request.set_context_id(context_id);
+    RunComponentFunctionResponse run_comp_func_response;
+    const int output_num = 5;
+    AddOperationToRunComponentFunctionRequest(
+        3, "MatMulNestedTransposeFunction", {std::make_pair(1, 0)},
+        std::unordered_map<std::string, AttrValue>(),
+        "/job:localhost/replica:0/task:0/device:CPU:0", output_num,
+        &run_comp_func_request);
+
+    CallOptions call_opts;
+    absl::Notification n;
+    absl::Status status;
+    eager_service_impl.RunComponentFunction(
+        &call_opts, &run_comp_func_request, &run_comp_func_response,
+        [&status, &n](const absl::Status& s) {
+          status.Update(s);
+          n.Notify();
+        });
+    n.WaitForNotification();
+
+    TF_ASSERT_OK(status);
+    // Retrieve the output.
+    const tensorflow::Tensor* t = nullptr;
+    tensorflow::TensorHandle* tensor_handle;
+    TF_ASSERT_OK(eager_service_impl.GetTensorHandle(
+        context_id, RemoteTensorHandleInternal(3, output_num), &tensor_handle));
+    TF_ASSERT_OK(tensor_handle->Tensor(&t));
+
+    auto actual = t->flat<float>();
+    EXPECT_EQ(4, actual.size());
+
+    EXPECT_EQ(10, actual(0));
+    EXPECT_EQ(14, actual(1));
+    EXPECT_EQ(14, actual(2));
+    EXPECT_EQ(20, actual(3));
+  }
+
+  CloseContextRequest close_context_request;
+  close_context_request.set_context_id(context_id);
+  close_context_request.set_context_view_id(0);
+  CloseContextResponse close_context_response;
+  TF_ASSERT_OK(eager_service_impl.CloseContext(&close_context_request,
+                                               &close_context_response));
 }
 
 class FunctionWithRemoteInputsTest : public EagerServiceImplTest {
@@ -717,21 +937,21 @@ class FunctionWithRemoteInputsTest : public EagerServiceImplTest {
   class TestExecuteNodeArgs : public EagerKernelArgs {
    public:
     TestExecuteNodeArgs(
-        gtl::InlinedVector<TensorValue, 4>&& tensor_args,
-        std::function<Status(const int, eager::RemoteTensorHandle*)>
+        absl::InlinedVector<TensorValue, 4UL>&& tensor_args,
+        std::function<absl::Status(const int, eager::RemoteTensorHandle*)>
             serialize_remote_handle)
         : EagerKernelArgs(std::move(tensor_args)),
           serialize_remote_handle_(std::move(serialize_remote_handle)) {}
 
     bool HasRemoteOrPackedInputs() const override { return true; }
 
-    Status GetRemoteArg(const FunctionArgIndex& index,
-                        eager::RemoteTensorHandle* val) const override {
+    absl::Status GetRemoteArg(const FunctionArgIndex& index,
+                              eager::RemoteTensorHandle* val) const override {
       return serialize_remote_handle_(index.index, val);
     }
 
    private:
-    std::function<Status(const int, eager::RemoteTensorHandle*)>
+    std::function<absl::Status(const int, eager::RemoteTensorHandle*)>
         serialize_remote_handle_;
   };
 
@@ -766,7 +986,7 @@ class FunctionWithRemoteInputsTest : public EagerServiceImplTest {
     EnqueueRequest remote_enqueue_request;
     remote_enqueue_request.set_context_id(context_id_);
     EnqueueResponse remote_enqueue_response;
-    std::unordered_map<string, AttrValue> const_attrs;
+    std::unordered_map<std::string, AttrValue> const_attrs;
     AttrValue val;
     val.set_type(tensorflow::DataType::DT_FLOAT);
     const_attrs.insert({"dtype", val});
@@ -789,9 +1009,10 @@ class FunctionWithRemoteInputsTest : public EagerServiceImplTest {
         /*session_metadata=*/nullptr,
         Rendezvous::Factory{[this](const int64_t step_id,
                                    const DeviceMgr* device_mgr,
-                                   Rendezvous** r) {
-          *r = worker_env_.rendezvous_mgr->Find(step_id);
-          return OkStatus();
+                                   tsl::core::RefCountPtr<Rendezvous>* r) {
+          *r = tsl::core::RefCountPtr<Rendezvous>(
+              worker_env_.rendezvous_mgr->Find(step_id).release());
+          return absl::OkStatus();
         }});
   }
 
@@ -826,15 +1047,18 @@ class FunctionWithRemoteInputsTest : public EagerServiceImplTest {
   }
 
  protected:
-  const string local_device_ = "/job:localhost/replica:0/task:0/device:CPU:0";
-  const string remote_device_ = "/job:localhost/replica:0/task:1/device:CPU:0";
+  const std::string local_device_ =
+      "/job:localhost/replica:0/task:0/device:CPU:0";
+  const std::string remote_device_ =
+      "/job:localhost/replica:0/task:1/device:CPU:0";
   TestEagerServiceImpl eager_service_impl_;
   std::unique_ptr<DeviceMgr> remote_device_mgr_;
-  uint64 context_id_;
+  uint64_t context_id_;
   tensorflow::FunctionDef fdef_;
   std::unique_ptr<ProcessFunctionLibraryRuntime> eager_pflr_;
   std::unique_ptr<EagerClusterFunctionLibraryRuntime> eager_cluster_flr_;
-  FunctionLibraryDefinition func_lib_def_{OpRegistry::Global(), {}};
+  FunctionLibraryDefinition func_lib_def_{OpRegistry::Global(),
+                                          FunctionDefLibrary()};
 };
 
 // Test executes a remote function through
@@ -852,7 +1076,7 @@ TEST_F(FunctionWithRemoteInputsTest, EagerPFLRTest) {
       fdef_.signature().name(), AttrSlice(&fdef_.attr()), options, &handle));
   EagerContext* ctx = nullptr;
   TF_ASSERT_OK(eager_service_impl_.GetEagerContext(context_id_, &ctx));
-  for (const string& func_name : ctx->FuncLibDef()->ListFunctionNames()) {
+  for (const std::string& func_name : ctx->FuncLibDef()->ListFunctionNames()) {
     const FunctionDef* fdef = ctx->FuncLibDef()->Find(func_name);
     EXPECT_TRUE(fdef != nullptr);
     if (absl::StartsWith(func_name, "MatMulFunction")) {
@@ -865,10 +1089,10 @@ TEST_F(FunctionWithRemoteInputsTest, EagerPFLRTest) {
 
   // Run MatMulFunction on remote_device.
   FunctionLibraryRuntime::Options opts;
-  const uint64 op_id = 2;
+  const uint64_t op_id = 2;
   opts.op_id = op_id;
-  Notification done;
-  Status status;
+  absl::Notification done;
+  absl::Status status;
   RemoteTensorHandle input;
   input.set_op_id(1);
   input.set_output_num(0);
@@ -876,15 +1100,15 @@ TEST_F(FunctionWithRemoteInputsTest, EagerPFLRTest) {
   input.set_device(local_device_);
   std::vector<RemoteTensorHandle> inputs = {input};
   std::vector<FunctionRet> outputs;
-  gtl::InlinedVector<TensorValue, 4> tensor_args = {TensorValue()};
+  absl::InlinedVector<TensorValue, 4UL> tensor_args = {TensorValue()};
   TestExecuteNodeArgs args(
       std::move(tensor_args),
-      [&inputs](const int i, RemoteTensorHandle* handle) -> Status {
+      [&inputs](const int i, RemoteTensorHandle* handle) -> absl::Status {
         *handle = inputs.at(i);
-        return OkStatus();
+        return absl::OkStatus();
       });
   eager_pflr_->Run(opts, handle, args, &outputs,
-                   [&status, &done](const Status& s) {
+                   [&status, &done](const absl::Status& s) {
                      status = s;
                      done.Notify();
                    });
@@ -900,12 +1124,12 @@ TEST_F(FunctionWithRemoteInputsTest,
   // Instantiate MatMulFunction on remote_device.
   FunctionLibraryRuntime::Handle handle;
   EXPECT_TRUE(MatMulHasAttrWithDefaultValue(fdef_));
-  Status status;
-  Notification instantiate_done;
+  absl::Status status;
+  absl::Notification instantiate_done;
   eager_cluster_flr_->Instantiate(
       fdef_.signature().name(), func_lib_def_, AttrSlice(&fdef_.attr()),
       FunctionLibraryRuntime::InstantiateOptions(), &handle,
-      [&status, &instantiate_done](const Status& s) {
+      [&status, &instantiate_done](const absl::Status& s) {
         status = s;
         instantiate_done.Notify();
       });
@@ -913,7 +1137,7 @@ TEST_F(FunctionWithRemoteInputsTest,
   TF_ASSERT_OK(status);
   EagerContext* ctx = nullptr;
   TF_ASSERT_OK(eager_service_impl_.GetEagerContext(context_id_, &ctx));
-  for (const string& func_name : ctx->FuncLibDef()->ListFunctionNames()) {
+  for (const std::string& func_name : ctx->FuncLibDef()->ListFunctionNames()) {
     const FunctionDef* fdef = ctx->FuncLibDef()->Find(func_name);
     EXPECT_TRUE(fdef != nullptr);
     if (absl::StartsWith(func_name, "MatMulFunction")) {
@@ -929,11 +1153,11 @@ TEST_F(FunctionWithRemoteInputsTest,
   // Send input_tensor to the remote device, execute MatMulFunction on the
   // remote device, and send the output back.
   FunctionLibraryRuntime::Options opts;
-  Notification execute_done;
+  absl::Notification execute_done;
   std::vector<Tensor> inputs = {*input_tensor};
   std::vector<Tensor> outputs;
   eager_cluster_flr_->Run(opts, handle, inputs, &outputs,
-                          [&status, &execute_done](const Status& s) {
+                          [&status, &execute_done](const absl::Status& s) {
                             status = s;
                             execute_done.Notify();
                           });
@@ -965,15 +1189,17 @@ TEST_F(FunctionWithRemoteInputsTest, KernelAndDeviceFuncTest) {
       /*allow_control_flow_sync_execution=*/false,
       /*shape_inference_on_tfe_dialect_import=*/true,
       /*int_args_and_retvals_on_device=*/false,
-      /*xla_compile_device_type=*/std::nullopt, ctx->RendezvousCreator(),
+      /*function_runs_at_most_once=*/false,
+      /*xla_compile_device_type=*/std::nullopt,
+      /*allow_soft_placement=*/false, ctx->RendezvousFactory(),
       [=]() { return op_id; }));
 
   // Instantiate MatMulFunction on remote_device.
   const NodeDef node_def = MatMulFunctionNodeDef();
-  TF_ASSERT_OK(kernel->InstantiateFunc({}, node_def, nullptr));
+  TF_ASSERT_OK(kernel->InstantiateFunc({}, node_def, nullptr, std::nullopt));
 
   // Run MatMulFunction on remote_device.
-  gtl::InlinedVector<TensorValue, 4> input_tensors = {TensorValue()};
+  absl::InlinedVector<TensorValue, 4UL> input_tensors = {TensorValue()};
   RemoteTensorHandle input;
   input.set_op_id(1);
   input.set_output_num(0);
@@ -982,9 +1208,10 @@ TEST_F(FunctionWithRemoteInputsTest, KernelAndDeviceFuncTest) {
   std::vector<RemoteTensorHandle> remote_handles = {input};
   TestExecuteNodeArgs inputs(
       std::move(input_tensors),
-      [&remote_handles](const int index, RemoteTensorHandle* handle) -> Status {
+      [&remote_handles](const int index,
+                        RemoteTensorHandle* handle) -> absl::Status {
         *handle = remote_handles.at(index);
-        return OkStatus();
+        return absl::OkStatus();
       });
   std::vector<FunctionRet> outputs;
 
@@ -1019,15 +1246,17 @@ TEST_F(FunctionWithRemoteInputsTest, KernelAndDeviceFuncAsyncTest) {
       /*allow_control_flow_sync_execution=*/false,
       /*shape_inference_on_tfe_dialect_import=*/true,
       /*int_args_and_retvals_on_device=*/false,
-      /*xla_compile_device_type=*/std::nullopt, ctx->RendezvousCreator(),
+      /*function_runs_at_most_once=*/false,
+      /*xla_compile_device_type=*/std::nullopt,
+      /*allow_soft_placement=*/false, ctx->RendezvousFactory(),
       [=]() { return op_id; }));
 
   // Instantiate MatMulFunction on remote_device.
   const NodeDef node_def = MatMulFunctionNodeDef();
-  TF_ASSERT_OK(kernel->InstantiateFunc({}, node_def, nullptr));
+  TF_ASSERT_OK(kernel->InstantiateFunc({}, node_def, nullptr, std::nullopt));
 
   // Run MatMulFunction on remote_device.
-  gtl::InlinedVector<TensorValue, 4> input_tensors = {TensorValue()};
+  absl::InlinedVector<TensorValue, 4UL> input_tensors = {TensorValue()};
   RemoteTensorHandle input;
   input.set_op_id(1);
   input.set_output_num(0);
@@ -1036,19 +1265,20 @@ TEST_F(FunctionWithRemoteInputsTest, KernelAndDeviceFuncAsyncTest) {
   std::vector<RemoteTensorHandle> remote_handles = {input};
   TestExecuteNodeArgs inputs(
       std::move(input_tensors),
-      [&remote_handles](const int index, RemoteTensorHandle* handle) -> Status {
+      [&remote_handles](const int index,
+                        RemoteTensorHandle* handle) -> absl::Status {
         *handle = remote_handles.at(index);
-        return OkStatus();
+        return absl::OkStatus();
       });
   std::vector<FunctionRet> outputs;
 
-  Status status;
-  Notification n;
+  absl::Status status;
+  absl::Notification n;
   kernel->RunAsync(/*step_container=*/nullptr, inputs, &outputs,
                    /*cancellation_manager=*/nullptr,
                    /*eager_func_params=*/std::nullopt,
                    /*coordination_service_agent=*/nullptr,
-                   [&status, &n](const Status& s) {
+                   [&status, &n](const absl::Status& s) {
                      status = s;
                      n.Notify();
                    });
@@ -1062,7 +1292,7 @@ TEST_F(FunctionWithRemoteInputsTest, KernelAndDeviceFuncAsyncTest) {
 TEST_F(EagerServiceImplTest, SendTensorTest) {
   TestEagerServiceImpl eager_service_impl(&worker_env_);
 
-  uint64 context_id = random::New64();
+  uint64_t context_id = random::New64();
 
   CreateContextRequest request;
   request.mutable_server_def()->set_job_name("localhost");
@@ -1080,7 +1310,7 @@ TEST_F(EagerServiceImplTest, SendTensorTest) {
   send_tensor->set_op_id(1);
   SetTensorProto(send_tensor->add_tensors());
 
-  std::unordered_map<string, AttrValue> attrs;
+  std::unordered_map<std::string, AttrValue> attrs;
   AttrValue val;
   val.Clear();
   val.set_type(tensorflow::DataType::DT_FLOAT);
@@ -1125,13 +1355,13 @@ TEST_F(EagerServiceImplTest, SendTensorTest) {
 TEST_F(EagerServiceImplTest, SendPackedHandleTest) {
   TestEagerServiceImpl eager_service_impl(&worker_env_);
 
-  const string device0 = "/job:localhost/replica:0/task:0/device:CPU:0";
-  const string device1 = "/job:localhost/replica:0/task:1/device:CPU:0";
-  const string device2 = "/job:localhost/replica:0/task:2/device:CPU:0";
-  const string composite_device =
+  const std::string device0 = "/job:localhost/replica:0/task:0/device:CPU:0";
+  const std::string device1 = "/job:localhost/replica:0/task:1/device:CPU:0";
+  const std::string device2 = "/job:localhost/replica:0/task:2/device:CPU:0";
+  const std::string composite_device =
       "/job:localhost/replica:0/task:0/device:COMPOSITE:0";
 
-  uint64 context_id = random::New64();
+  uint64_t context_id = random::New64();
   CreateContextRequest request;
   auto* server_def = request.mutable_server_def();
   server_def->set_job_name("localhost");
@@ -1229,14 +1459,17 @@ TEST_F(EagerServiceImplTest, SendPackedHandleTest) {
 
 // Test requests sent to the eager service on master.
 TEST_F(EagerServiceImplTest, RequestsToMasterTest) {
-  tensorflow::Rendezvous* rendezvous =
-      new tensorflow::IntraProcessRendezvous(device_mgr_.get());
+  tsl::core::RefCountPtr<tensorflow::Rendezvous> rendezvous =
+      tsl::core::RefCountPtr<tensorflow::Rendezvous>(
+          new tensorflow::IntraProcessRendezvous(device_mgr_.get()));
   // Create a master eager context.
   tensorflow::EagerContext* ctx = new tensorflow::EagerContext(
       SessionOptions(),
       tensorflow::ContextDevicePlacementPolicy::DEVICE_PLACEMENT_SILENT,
-      /*async=*/false, device_mgr_.get(), false, rendezvous);
-  const uint64 context_id = random::New64();
+      /*async=*/false, device_mgr_.get(), false, std::move(rendezvous), nullptr,
+      nullptr,
+      /*run_eager_op_as_function=*/true);
+  const uint64_t context_id = random::New64();
 
   // Set RemoteMgr to ctx.
   auto remote_mgr =
@@ -1259,11 +1492,11 @@ TEST_F(EagerServiceImplTest, RequestsToMasterTest) {
   SetTensorProto(send_tensor->add_tensors());
 
   // Unable to handle the request since there is no eager context.
-  Status status = eager_service_impl.Enqueue(nullptr, &remote_enqueue_request,
-                                             &remote_enqueue_response);
+  absl::Status status = eager_service_impl.Enqueue(
+      nullptr, &remote_enqueue_request, &remote_enqueue_response);
   EXPECT_EQ(error::ABORTED, status.code());
   EXPECT_TRUE(absl::StrContains(
-      status.error_message(),
+      status.message(),
       "Unable to find a context_id matching the specified one"));
 
   // The request can be handled after adding the master eager context to
@@ -1277,7 +1510,7 @@ TEST_F(EagerServiceImplTest, RequestsToMasterTest) {
 TEST_F(EagerServiceImplTest, KeepAliveTest) {
   TestEagerServiceImpl eager_service_impl(&worker_env_);
 
-  uint64 context_id = random::New64();
+  uint64_t context_id = random::New64();
   CreateContextRequest request;
   request.mutable_server_def()->set_job_name("localhost");
   request.mutable_server_def()->set_task_index(0);
@@ -1295,14 +1528,14 @@ TEST_F(EagerServiceImplTest, KeepAliveTest) {
 
   keep_alive_request.set_context_id(context_id);
 
-  Status status =
+  absl::Status status =
       eager_service_impl.KeepAlive(&keep_alive_request, &keep_alive_response);
 
   EXPECT_EQ(status.code(), error::ABORTED);
   EXPECT_PRED_FORMAT2(::testing::IsSubstring, "Unable to find a context_id",
-                      status.error_message());
+                      std::string(status.message()));
 
-  uint64 new_context_id = random::New64();
+  uint64_t new_context_id = random::New64();
   // Create a new context.
   request.set_context_id(new_context_id);
   TF_ASSERT_OK(eager_service_impl.CreateContext(&request, &response));

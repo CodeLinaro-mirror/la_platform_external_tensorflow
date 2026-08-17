@@ -34,7 +34,7 @@ namespace {
 constexpr char kFilterDataset[] = "FilterDataset";
 constexpr char kParallelFilterDataset[] = "ParallelFilterDataset";
 
-NodeDef MakeParallelFilter(const string& name, MutableGraphView* graph) {
+NodeDef MakeParallelFilter(const std::string& name, MutableGraphView* graph) {
   // The inputs of the node to be parallelized could be changed by the
   // optimization pass, so we need to look it up in the modified graph.
   int index = graph_utils::FindGraphNodeWithName(name, *graph->graph());
@@ -54,23 +54,24 @@ NodeDef MakeParallelFilter(const string& name, MutableGraphView* graph) {
 
 }  // namespace
 
-Status FilterParallelization::OptimizeAndCollectStats(
+absl::Status FilterParallelization::OptimizeAndCollectStats(
     Cluster* cluster, const GrapplerItem& item, GraphDef* output,
     OptimizationStats* stats) {
   *output = item.graph;
   if (!autotune_) {
     VLOG(1) << "The optimization filter_parallelization is not applied if "
                "autotune is off.";
-    return OkStatus();
+    return absl::OkStatus();
   }
   MutableGraphView graph(output);
 
   // If the GrapplerItem is derived from a FunctionDef, we don't optimize it,
   // because we only want to enable extra filter parallelism on the main dataset
   // pipeline.
-  if (graph_utils::IsItemDerivedFromFunctionDef(item, graph)) return OkStatus();
+  if (graph_utils::IsItemDerivedFromFunctionDef(item, graph))
+    return absl::OkStatus();
 
-  absl::flat_hash_set<string> nodes_to_delete;
+  absl::flat_hash_set<std::string> nodes_to_delete;
   FunctionLibraryDefinition function_library(OpRegistry::Global(),
                                              item.graph.library());
   auto get_filter_node = [](const NodeDef& node) -> const NodeDef* {
@@ -96,7 +97,7 @@ Status FilterParallelization::OptimizeAndCollectStats(
   }
 
   TF_RETURN_IF_ERROR(graph.DeleteNodes(nodes_to_delete));
-  return OkStatus();
+  return absl::OkStatus();
 }
 
 REGISTER_GRAPH_OPTIMIZER_AS(FilterParallelization, "filter_parallelization");

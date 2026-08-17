@@ -14,18 +14,22 @@ limitations under the License.
 ==============================================================================*/
 #include "tensorflow/lite/tools/signature/signature_def_util.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
 
-#include "absl/memory/memory.h"
-#include "flatbuffers/flatbuffers.h"  // from @flatbuffers
+#include "absl/status/status.h"
+#include "flatbuffers/flatbuffer_builder.h"  // from @flatbuffers
 #include "flatbuffers/flexbuffers.h"  // from @flatbuffers
+#include "flatbuffers/vector.h"  // from @flatbuffers
 #include "tensorflow/core/lib/core/errors.h"
 #include "tensorflow/core/platform/errors.h"
 #include "tensorflow/core/protobuf/meta_graph.pb.h"
-#include "tensorflow/lite/model_builder.h"
 #include "tensorflow/lite/schema/schema_generated.h"
+#include "tsl/platform/status.h"
 
 namespace tflite {
 namespace {
@@ -50,7 +54,7 @@ const Metadata* GetSignatureDefMetadata(const Model* model) {
 Status ReadSignatureDefMap(const Model* model, const Metadata* metadata,
                            SerializedSignatureDefMap* map) {
   if (!model || !metadata || !map) {
-    return tensorflow::errors::InvalidArgument("Arguments must not be nullptr");
+    return absl::InvalidArgumentError("Arguments must not be nullptr");
   }
   const flatbuffers::Vector<uint8_t>* flatbuffer_data =
       model->buffers()->Get(metadata->buffer())->data();
@@ -61,7 +65,7 @@ Status ReadSignatureDefMap(const Model* model, const Metadata* metadata,
     const std::string key = signature_defs.Keys()[i].AsString().c_str();
     (*map)[key] = signature_defs[key].AsString().c_str();
   }
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
 }  // namespace
@@ -70,11 +74,10 @@ Status SetSignatureDefMap(const Model* model,
                           const SignatureDefMap& signature_def_map,
                           std::string* model_data_with_signature_def) {
   if (!model || !model_data_with_signature_def) {
-    return tensorflow::errors::InvalidArgument("Arguments must not be nullptr");
+    return absl::InvalidArgumentError("Arguments must not be nullptr");
   }
   if (signature_def_map.empty()) {
-    return tensorflow::errors::InvalidArgument(
-        "signature_def_map should not be empty");
+    return absl::InvalidArgumentError("signature_def_map should not be empty");
   }
   flexbuffers::Builder fbb;
   const size_t start_map = fbb.StartMap();
@@ -104,7 +107,7 @@ Status SetSignatureDefMap(const Model* model,
   *model_data_with_signature_def =
       std::string(reinterpret_cast<const char*>(builder.GetBufferPointer()),
                   builder.GetSize());
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
 bool HasSignatureDef(const Model* model, const std::string& signature_key) {
@@ -117,7 +120,7 @@ bool HasSignatureDef(const Model* model, const std::string& signature_key) {
   }
   SerializedSignatureDefMap signature_defs;
   if (ReadSignatureDefMap(model, metadata, &signature_defs) !=
-      ::tensorflow::OkStatus()) {
+      absl::OkStatus()) {
     return false;
   }
   return (signature_defs.find(signature_key) != signature_defs.end());
@@ -126,33 +129,33 @@ bool HasSignatureDef(const Model* model, const std::string& signature_key) {
 Status GetSignatureDefMap(const Model* model,
                           SignatureDefMap* signature_def_map) {
   if (!model || !signature_def_map) {
-    return tensorflow::errors::InvalidArgument("Arguments must not be nullptr");
+    return absl::InvalidArgumentError("Arguments must not be nullptr");
   }
   SignatureDefMap retrieved_signature_def_map;
   const Metadata* metadata = GetSignatureDefMetadata(model);
   if (metadata) {
     SerializedSignatureDefMap signature_defs;
     auto status = ReadSignatureDefMap(model, metadata, &signature_defs);
-    if (status != ::tensorflow::OkStatus()) {
-      return tensorflow::errors::Internal("Error reading signature def map: ",
-                                          status.error_message());
+    if (status != absl::OkStatus()) {
+      return absl::InternalError(
+          absl::StrCat("Error reading signature def map: ", status.message()));
     }
     for (const auto& entry : signature_defs) {
       tensorflow::SignatureDef signature_def;
       if (!signature_def.ParseFromString(entry.second)) {
-        return tensorflow::errors::Internal(
+        return absl::InternalError(
             "Cannot parse signature def found in flatbuffer.");
       }
       retrieved_signature_def_map[entry.first] = signature_def;
     }
     *signature_def_map = retrieved_signature_def_map;
   }
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
 Status ClearSignatureDefMap(const Model* model, std::string* model_data) {
   if (!model || !model_data) {
-    return tensorflow::errors::InvalidArgument("Arguments must not be nullptr");
+    return absl::InvalidArgumentError("Arguments must not be nullptr");
   }
   auto mutable_model = std::make_unique<ModelT>();
   model->UnPackTo(mutable_model.get(), nullptr);
@@ -171,7 +174,7 @@ Status ClearSignatureDefMap(const Model* model, std::string* model_data) {
   *model_data =
       std::string(reinterpret_cast<const char*>(builder.GetBufferPointer()),
                   builder.GetSize());
-  return ::tensorflow::OkStatus();
+  return absl::OkStatus();
 }
 
 }  // namespace tflite
